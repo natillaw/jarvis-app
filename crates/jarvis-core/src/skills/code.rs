@@ -49,7 +49,8 @@ fn collect_chunks(root: &Path) -> Vec<Chunk> {
             continue;
         }
         let Ok(content) = std::fs::read_to_string(entry.path()) else { continue };
-        let rel = entry.path().strip_prefix(root).unwrap_or(entry.path()).display().to_string();
+        // Siempre con "/" (en Windows serían "\\"), para que la salida sea igual en todos los sistemas.
+        let rel = entry.path().strip_prefix(root).unwrap_or(entry.path()).display().to_string().replace('\\', "/");
         let lines: Vec<&str> = content.lines().collect();
         for (i, block) in lines.chunks(CHUNK_LINES).enumerate() {
             chunks.push(Chunk { file: rel.clone(), start: i * CHUNK_LINES + 1, text: block.join("\n") });
