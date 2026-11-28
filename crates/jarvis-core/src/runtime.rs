@@ -1,0 +1,136 @@
+//! Ensambla todo: configuración → LLM, plataforma, habilidades, agente y tareas en segundo plano.
+
+use crate::agent::Agent;
+use crate::config::Config;
+use crate::events::Event;
+use crate::lang::Lang;
+use crate::llm::{FallbackLlm, Gemini, LlmProvider, OpenAiCompatible};
+use crate::memory::MemoryStore;
+use crate::metrics::Metrics;
+use crate::platform::Platform;
+use crate::skills::{self, briefing, dictation::DictationState, Integrations, SkillContext};
+use crate::timers::TimerService;
+use chrono::{Local, NaiveDate, Timelike};
+use std::sync::Arc;
+use tokio::sync::broadcast;
+
+pub struct Runtime {
+    pub agent: Arc<Agent>,
+    pub ctx: Arc<SkillContext>,
+    pub integrations: Integrations,
+    pub events: broadcast::Sender<Event>,
+    pub metrics: Arc<Metrics>,
+    pub config: Arc<Config>,
+    pub llm: Arc<FallbackLlm>,
+    /// Avisos de arranque (plugins inválidos, etc.).
+    pub warnings: Vec<String>,
+}
+
+impl Runtime {
+    pub fn new(config: Config, platform: Platform) -> Result<Runtime, String> {
+        let config = Arc::new(config);
+        std::fs::create_dir_all(&config.data_dir).map_err(|e| format!("no se pudo crear {}: {e}", config.data_dir.display()))?;
+        let (events, _) = broadcast::channel(64);
+        let metrics = Arc::new(Metrics::new());
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let memory = Arc::new(MemoryStore::open(config.data_dir.join("memory.json")).map_err(|e| e.to_string())?);
+        let timers = TimerService::open(config.data_dir.join("timers.json"), events.clone()).map_err(|e| e.to_string())?;
+
+        // Modelo con visión: Groq si hay clave; si no, Gemini (que también ve imágenes). Nada en modo sin internet.
+        let vision: Option<Arc<dyn LlmProvider>> = if config.offline {
+            None
+        } else if let Some(k) = &config.groq_api_key {
+            Some(Arc::new(OpenAiCompatible::groq(&config.groq_base_url, k, &config.groq_vision_model)))
+        } else {
+            config.gemini_api_key.as_ref().map(|k| Arc::new(Gemini::new(&config.gemini_base_url, k, &config.gemini_model)) as Arc<dyn LlmProvider>)
+        };
+
+        let ctx = Arc::new(SkillContext {
+            config: config.clone(),
+            platform,
+            memory,
+            timers,
+            http: http.clone(),
+            metrics: metrics.clone(),
+            vision,
+            dictation: Arc::new(DictationState::default()),
+        });
+        let integrations = Integrations::from_config(&config, &http).map_err(|e| e.to_string())?;
+        let (registry, warnings) = skills::default_registry(&ctx, &integrations);
+        let llm = Arc::new(FallbackLlm::from_config(&config));
+        let agent = Arc::new(Agent::new(llm.clone(), registry, ctx.clone()));
+        Ok(Runtime { agent, ctx, integrations, events, metrics, config, llm, warnings })
+    }
+
+    /// Lanza los temporizadores y el resumen matutino programado.
+    pub fn start_background(&self) -> Vec<tokio::task::JoinHandle<()>> {
+        let mut handles = vec![self.ctx.timers.spawn()];
+        if let Some(at) = self.config.briefing_time {
+            let ctx = self.ctx.clone();
+            let google = self.integrations.google.clone();
+            let events = self.events.clone();
+            handles.push(tokio::spawn(async move {
+                let mut last: Option<NaiveDate> = None;
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
+                loop {
+                    tick.tick().await;
+                    let now = Local::now();
+                    if (now.hour(), now.minute()) == (at.hour(), at.minute()) && last != Some(now.date_naive()) {
+                        last = Some(now.date_naive());
+                        let text = briefing::build_briefing(&ctx, google.as_deref(), Lang::Es).await;
+                        let _ = events.send(Event::Briefing { text });
+                    }
+                }
+            }));
+        }
+        handles
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::FakePlatform;
+
+    #[tokio::test]
+    async fn builds_a_working_runtime_from_a_minimal_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(Config::for_tests(dir.path().to_path_buf()), FakePlatform::new().platform).unwrap();
+        // sin claves: las órdenes simples funcionan y el LLM explica qué falta
+        let r = rt.agent.process("¿qué hora es?").await;
+        assert!(r.text.starts_with("Son las "));
+        let r = rt.agent.process("cuéntame un chiste").await;
+        assert!(r.text.contains("GROQ_API_KEY"), "{}", r.text);
+        // el servicio externo no configurado no se ofrece al LLM
+        let names = rt.agent.registry().names();
+        assert!(names.contains(&"weather".to_string()) && !names.contains(&"spotify".to_string()) && !names.contains(&"home_assistant".to_string()));
+        assert!(rt.metrics.snapshot().contains_key("skill"));
+    }
+
+    #[tokio::test]
+    async fn the_scheduled_briefing_fires_once_at_the_configured_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::for_tests(dir.path().to_path_buf());
+        let now = Local::now();
+        cfg.briefing_time = chrono::NaiveTime::from_hms_opt(now.hour(), now.minute(), 0);
+        let rt = Runtime::new(cfg, FakePlatform::new().platform).unwrap();
+        let mut rx = rt.events.subscribe();
+        let handles = rt.start_background();
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
+        for h in handles {
+            h.abort();
+        }
+        // Si el minuto cambió justo durante la prueba no hay evento; es el único caso en que se tolera.
+        if Local::now().minute() == now.minute() {
+            match ev.unwrap().unwrap() {
+                Event::Briefing { text } => assert!(text.contains("Hoy es")),
+                other => panic!("evento inesperado: {other:?}"),
+            }
+        }
+    }
+}

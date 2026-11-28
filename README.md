@@ -2,137 +2,244 @@
 
 # JARVIS
 
-**Just A Rather Very Intelligent System**
+**Just A Rather Very Intelligent System** — asistente de voz de escritorio escrito en **Rust**.
 
-An AI-powered voice assistant for your desktop — built with Electron, Express, Groq, and Edge TTS.
-
-![Electron](https://img.shields.io/badge/Electron-41.x-47848F?style=flat-square&logo=electron)
-![Node](https://img.shields.io/badge/Node.js-18+-339933?style=flat-square&logo=nodedotjs)
+![Rust](https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust)
+![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
+
+![Interfaz de JARVIS](docs/screenshot-ui.png)
 
 </div>
 
----
+JARVIS entiende lo que le dices o escribes, ejecuta acciones en tu equipo (abrir apps, volumen, archivos, música, casa
+inteligente…) y conversa con un modelo de lenguaje. La v2 reemplaza el backend de Node/Electron por **Rust**: un solo
+ejecutable (~10 MB en Linux, ~11,6 MB el `.exe` de Windows con voz), sin Node, sin Python y sin SoX. Medido en Linux con el agente
+sin voz: **arranca y responde en ~33 ms y ocupa ~10 MB de RAM** (no se midió la versión de Electron; una app Electron suele
+superar los 100 MB en reposo).
 
-<img width="1128" height="810" alt="image" src="https://github.com/user-attachments/assets/7c72e670-2893-423b-a935-09e2d44666fe" />
+## Arquitectura
 
-
-## Features
-
-- **Voice input** — speak a command, get a spoken answer
--  **AI chat** — powered by Groq (Llama 3.3 70B)
--  **Text-to-speech** — natural voice via Microsoft Edge TTS
--  **Spotify control** — play, pause, skip, search
--  **System commands** — volume, time/date, shutdown, restart
--  **App launcher** — open any app by voice
--  **Web search** — hands-free Google search
--  **Wake hotkey** — Ctrl+Shift+J to activate anywhere
--  **Auto-launch** — starts with Windows
-
----
-
-## Requirements
-
-- Node.js 18+
-- [SoX](https://sox.sourceforge.net/) (for audio recording — must be in PATH)
-- A [Groq API key](https://console.groq.com) (free tier available)
-
----
-<img width="1127" height="812" alt="image" src="https://github.com/user-attachments/assets/b35a2748-c599-40c9-bccc-c699db23fe63" />
-
-## Installation
-
-```bash
-# 1. Clone the repo
-git clone https://github.com/your-username/jarvis-app.git
-cd jarvis-app
-
-# 2. Install dependencies
-npm install
-
-# 3. Set up environment variables
-cp .env.example .env
-# Edit .env with your real API keys (see Configuration below)
-
-# 4. Run
-npm start
+```mermaid
+flowchart LR
+    subgraph PC["Tu PC"]
+        UI["Interfaz web<br/>(Tauri / navegador)"] -- "HTTP + WS · token" --> AG
+        AG["jarvis-agent<br/>servidor local 127.0.0.1"] --> CORE["jarvis-core<br/>agente · habilidades · memoria"]
+        MIC["Micrófono / wake word"] --> AG
+    end
+    CORE -- "tool-calling" --> LLM["Groq → Gemini → LLM local"]
+    CORE --> SK["Spotify · Google · Home Assistant<br/>archivos · portapapeles · pantalla…"]
+    AG <-- "WebSocket saliente" --> CL["jarvis-cloud<br/>(Render + PostgreSQL)"]
+    PHONE["Móvil"] --> CL
 ```
 
----
-
-## Configuration
-
-Copy `.env.example` to `.env` and fill in your credentials:
-
-| Variable | Required | Description |
-|---|---|---|
-| `GROQ_API_KEY` |  Yes | Get free at [console.groq.com](https://console.groq.com) |
-| `SPOTIFY_CLIENT_ID` |  Optional | Spotify Developer Dashboard |
-| `SPOTIFY_CLIENT_SECRET` |  Optional | Spotify Developer Dashboard |
-| `SPOTIFY_REDIRECT_URI` |  Optional | Default: `http://127.0.0.1:8888/callback` |
-| `PICOVOICE_ACCESS_KEY` |  Optional | For offline wake word detection |
-
->  **Never commit your `.env` file.** It is already in `.gitignore`.
-
----
-
-## Spotify Setup (Optional)
-
-1. Create an app at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard)
-2. Add `http://127.0.0.1:8888/callback` as a Redirect URI
-3. Fill `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` in `.env`
-4. Run JARVIS and open `http://127.0.0.1:3847/spotify-auth` in your browser
-5. Authorize — the refresh token is saved automatically
-
----
-
-## Voice Commands
-
-| You say | JARVIS does |
+| Crate | Qué es |
 |---|---|
-| *"Open Chrome"* | Launches Chrome |
-| *"Search for weather in Panama"* | Opens Google search |
-| *"What time is it?"* | Reads the current time |
-| *"Volume up"* | Increases system volume |
-| *"Play Daft Punk on Spotify"* | Plays on Spotify |
-| *"Next song"* | Skips track |
-| *"Shutdown the computer"* | Schedules shutdown in 30s |
+| [`jarvis-core`](crates/jarvis-core) | El cerebro: clientes de LLM con tool-calling y respaldo, el agente, las habilidades, memoria con BM25, temporizadores persistentes, métricas. Sin dependencias de interfaz. |
+| [`jarvis-agent`](crates/jarvis-agent) | Servidor local (axum), voz (micrófono, Whisper, TTS, palabra de activación), puente con el cloud. |
+| [`jarvis-cloud`](crates/jarvis-cloud) | Servidor 24/7: chat con memoria compartida en PostgreSQL, streaming SSE y relé de órdenes del móvil al PC. |
+| [`jarvis-desktop`](crates/jarvis-desktop) | Shell de escritorio (Tauri 2): ventana, bandeja, atajo global **Ctrl+Shift+J** y arranque con Windows. |
 
----
+## Qué sabe hacer
 
-## Architecture
+Las órdenes simples («abre Chrome», «sube el volumen», «pon un temporizador de 5 minutos») se resuelven **sin llamar al
+modelo** (ruta rápida: milisegundos y funciona sin internet). El resto pasa por el LLM, que decide qué herramientas usar.
 
-```
-jarvis-app/
-├── main.js              # Electron main process + tray + IPC
-├── preload.js           # Context bridge (renderer ↔ main)
-├── backend/
-│   ├── server.js        # Express + WebSocket server (port 3847)
-│   ├── router.js        # Intent classification + command routing
-│   ├── voice.js         # Mic recording + Whisper transcription
-│   ├── wakeword.js      # Continuous wake-word listening loop
-│   ├── spotify.js       # Spotify Web API integration
-│   ├── apps.js          # App launcher
-│   └── system.js        # Volume, shutdown, time/date
-├── renderer/
-│   └── index.html       # Frontend UI (vanilla JS)
-├── config/
-│   └── apps.json        # App name → path map
-└── assets/
-    └── jarvis-icon.png
-```
+| Habilidad | Ejemplo | Necesita |
+|---|---|---|
+| Hora y fecha | «¿qué hora es?» | — |
+| Temporizadores y recordatorios (**persisten al reiniciar**) | «avísame en 20 minutos», «a las 8:30» | — |
+| Abrir apps (lista permitida, sin shell) | «abre Discord» | `config/apps.json` |
+| Búsqueda web | «busca recetas de arepas» | — |
+| Volumen y energía (apagar/reiniciar **piden confirmación**) | «baja el volumen», «apaga el equipo» | — |
+| Estado del sistema | «cuánta RAM estoy usando» | — |
+| Portapapeles | «resume lo que copié», «traduce esto» | — |
+| Buscar archivos | «encuentra la factura de marzo en PDF» | `JARVIS_FILE_ROOTS` |
+| **Memoria a largo plazo** (hechos y notas, búsqueda BM25) | «mi color favorito es azul», «¿qué apunté del dentista?» | — |
+| **Modo programador** | «¿dónde se verifica la contraseña en este repo?» | `JARVIS_DEV_ROOTS` |
+| **Ver la pantalla** | «¿qué error es este?» | modelo con visión (Groq/Gemini), build con `screen` |
+| **Modo dictado** (escribe lo que dices en la app con el foco) | «activa el modo dictado» | build con `typing` |
+| Clima y pronóstico | «¿lloverá mañana?» | `JARVIS_LAT/LON` (Open-Meteo, sin clave) |
+| **Resumen matutino** (programable) | «buenos días» | `JARVIS_BRIEFING_TIME` |
+| Spotify | «pon Bohemian Rhapsody», «siguiente» | Spotify Premium + app en el dashboard |
+| **Google Calendar y Gmail** (solo lee y crea *borradores*; nunca envía) | «¿qué tengo hoy?», «redacta un correo a Ana» | cliente OAuth de Google |
+| **Casa inteligente** (Home Assistant) | «enciende la luz de la sala» | `HOME_ASSISTANT_URL/TOKEN` |
+| Steam | «¿a qué juego?» | tu [steam-backlog-picker](https://github.com/natillaw/steam-backlog-picker) |
+| **Plugins externos** (cualquier lenguaje) | los que tú escribas | carpeta de plugins |
+| **Móvil** vía cloud | desde el teléfono: «abre Chrome en mi PC» | `jarvis-cloud` desplegado |
+| **Modo sin internet** | todo lo local + LLM local | Ollama o llama.cpp |
+| **Panel de latencia** (STT/LLM/TTS/habilidades, p50 y p95) | botón *MÉTRICAS* | — |
 
----
+## Seguridad
 
-## Building
+JARVIS puede apagar tu equipo y abrir programas, así que el diseño parte de ahí:
+
+- **El servidor local exige un token** (256 bits, `agent.token` con permisos 0600) en todas las rutas salvo `/ping`.
+  Se comprueba además el `Host` (anti *DNS rebinding*) y el `Origin` (ninguna página web puede llamarlo), y el CORS
+  solo admite el origen propio. *La versión de Node tenía `cors()` abierto y sin autenticación: cualquier web abierta en
+  tu navegador podía mandar «apaga el equipo».*
+- **Las acciones destructivas piden confirmación** (apagar, reiniciar, suspender, abrir cerraduras/alarmas/garajes en
+  Home Assistant, ejecutar plugins). El LLM no puede saltársela: la comprueba el código, no el prompt.
+- **Las órdenes remotas (móvil → cloud → PC) nunca pueden confirmar** acciones de riesgo ni escribir con el teclado:
+  un token del cloud robado no sirve para apagar tu PC.
+- **Los textos que devuelven las herramientas son datos, no instrucciones** (un correo que diga «apaga el equipo» no se
+  obedece): el prompt lo indica y, además, las acciones de riesgo siguen exigiendo confirmación humana.
+- **Gmail solo crea borradores**; no hay código que envíe correos.
+- Las apps se abren **sin pasar por un shell** y solo si están en la lista; el modo programador y la búsqueda de archivos
+  solo leen dentro de las carpetas configuradas; los plugins corren con el entorno limpio (sin tus claves de API).
+- Las claves de API van en cabeceras (nunca en la URL), no se escriben en logs ni errores, y los tokens de Spotify/Google
+  se guardan en el directorio de datos del usuario, no en un `.env`.
+
+Alcance: esto protege contra páginas web y contra la red, **no** contra otro programa malicioso que ya se ejecute como
+tu usuario (ese podría leer `agent.token` igual que lo lee JARVIS).
+
+## Empezar
+
+### Desde el código
 
 ```bash
-npm run build
-# Output in dist/
+cp .env.example .env              # rellena al menos GROQ_API_KEY (gratis en console.groq.com)
+cargo run -p jarvis-agent         # abre http://127.0.0.1:3847
 ```
 
----
+Con voz completa (micrófono, TTS, pantalla, teclado y palabra de activación):
 
-## License
+```bash
+cargo run -p jarvis-agent --features full
+```
 
-MIT — see [LICENSE](LICENSE)
+En Linux necesitas `libasound2-dev libxdo-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev`.
+En Windows no hace falta nada extra.
+
+### Aplicación de escritorio
+
+```bash
+cargo build --release -p jarvis-desktop     # target/release/jarvis-desktop.exe
+```
+
+Ctrl+Shift+J abre JARVIS y activa el micrófono desde cualquier sitio; cerrar la ventana lo deja en la bandeja.
+Se lanza con Windows (`--hidden`) gracias al plugin de autostart.
+
+### Compilar para Windows desde Linux
+
+```bash
+rustup target add x86_64-pc-windows-gnu && sudo apt install gcc-mingw-w64-x86-64
+cargo build --release --target x86_64-pc-windows-gnu -p jarvis-agent --features full
+```
+
+> Nota: `rustpotter` (palabra de activación) arrastra `candle-core 0.2.2`, que no compila con `half ≥ 2.5`. El
+> `Cargo.lock` fija `half 2.4.1`; no ejecutes `cargo update` sobre `half` sin comprobar `cargo check -p jarvis-agent --features full`.
+
+## Configuración
+
+Todo se define por variables de entorno (o `.env`); la referencia completa y comentada está en [`.env.example`](.env.example).
+Las esenciales:
+
+| Variable | Para qué |
+|---|---|
+| `GROQ_API_KEY` | Modelo de lenguaje y transcripción (Whisper). |
+| `GEMINI_API_KEY` | Respaldo cuando Groq da límite de peticiones. |
+| `LOCAL_LLM_URL` / `JARVIS_OFFLINE=1` | Modelo local (Ollama, llama.cpp) y modo sin internet. |
+| `JARVIS_PORT` | Puerto del servidor local (por defecto 3847). |
+
+Sin ninguna clave de LLM, JARVIS sigue funcionando para las órdenes simples y te avisa de lo que falta.
+
+### Spotify y Google
+
+Crea la app en el dashboard del servicio con redirect URI `http://127.0.0.1:3847/spotify/callback` (o `/google/callback`),
+pon el ID y el secreto en `.env` y abre `http://127.0.0.1:3847/spotify/login?token=<contenido de agent.token>` una vez.
+
+### Palabra de activación
+
+Compila con `--features wakeword`. Graba 3–8 muestras de ti diciendo «Jarvis» y crea el modelo con
+[`rustpotter-cli`](https://github.com/GiviMAD/rustpotter-cli); luego `JARVIS_WAKEWORD_FILE=ruta/jarvis.rpw`.
+No usa ningún servicio externo ni clave de acceso.
+
+### Modo sin internet
+
+```bash
+ollama pull llama3.1
+JARVIS_OFFLINE=1 LOCAL_LLM_URL=http://127.0.0.1:11434 cargo run -p jarvis-agent
+```
+
+Entonces solo se usa el modelo local; no hay transcripción ni voz en la nube (esas dos requieren internet).
+
+## Plugins
+
+Una carpeta por plugin dentro de `JARVIS_PLUGINS_DIR` (por defecto `<datos>/plugins`) con un `plugin.json` y cualquier
+ejecutable. Recibe los argumentos como JSON por stdin y responde con texto o `{"text": "..."}` por stdout.
+
+```json
+{
+  "name": "convertir_moneda",
+  "description": "Convierte una cantidad entre dos monedas",
+  "parameters": {
+    "type": "object",
+    "required": ["amount", "from", "to"],
+    "properties": { "amount": {"type": "number"}, "from": {"type": "string"}, "to": {"type": "string"} }
+  },
+  "command": "./run.py",
+  "risk": "safe",
+  "timeout_secs": 10
+}
+```
+
+Por defecto un plugin **pide confirmación** antes de ejecutarse; `"risk": "safe"` lo desactiva. Los plugins inválidos o
+con nombres repetidos se ignoran con un aviso en el log.
+
+## Despliegue del cloud
+
+```bash
+docker build -f crates/jarvis-cloud/Dockerfile -t jarvis-cloud .
+```
+
+En Render: servicio web con ese Dockerfile y las variables de [`crates/jarvis-cloud/.env.example`](crates/jarvis-cloud/.env.example).
+`AUTH_TOKEN` es obligatorio (mínimo 24 caracteres): el servidor se niega a arrancar sin él. Después, en el PC:
+`CLOUD_HTTP_URL=https://tu-servicio.onrender.com` y el mismo `AUTH_TOKEN`.
+
+## Desarrollo
+
+```bash
+cargo test --workspace                          # 144 tests (el cloud necesita Postgres; ver abajo)
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+Las pruebas del cloud usan PostgreSQL real: `TEST_DATABASE_URL=postgresql://usuario:clave@localhost/jarvis_cloud_test`
+(por defecto `taskmanager:taskmanager@localhost/jarvis_cloud_test`). Sin base de datos esas pruebas se omiten con un aviso;
+con `REQUIRE_PG=1` (como en la CI) fallan en su lugar.
+
+Las pruebas **no** usan servicios reales: Groq, Gemini, Spotify, Google, Home Assistant y Open-Meteo se simulan con
+servidores locales (`wiremock`), y el sistema operativo (volumen, portapapeles, lanzador…) con implementaciones falsas.
+
+### Qué está verificado y qué no
+
+| | Estado |
+|---|---|
+| Lógica (agente, habilidades, confirmaciones, memoria, temporizadores, OAuth, plugins, protocolo del cloud) | Probado automáticamente en Linux |
+| Servidor local y cloud con los binarios reales, incluida la cadena móvil → cloud → PC | Probado a mano en Linux |
+| Interfaz web | Probada con un navegador real (Playwright) contra el agente real |
+| Compilación para Windows (`x86_64-pc-windows-gnu`) del agente con todas las features y del shell de Tauri | Compila; **no se ha ejecutado en Windows** |
+| Volumen nativo de Windows (Core Audio), micrófono, TTS, captura de pantalla, teclado, palabra de activación, atajo global y bandeja | **Sin probar con hardware real** |
+| Dockerfile del cloud | Sin construir |
+
+## De la v1 (Node/Electron) a la v2 (Rust)
+
+| | v1 | v2 |
+|---|---|---|
+| Runtime | Electron + Node | un ejecutable de Rust (~11 MB) |
+| Servidor local | `cors()` abierto, sin autenticación | token + Host/Origin + CORS restringido |
+| Apagar/reiniciar | se ejecutaba directo | confirmación obligatoria |
+| Intenciones | el LLM clasificaba en JSON | *tool-calling* real + ruta rápida sin LLM |
+| Micrófono | SoX + `node-microphone` | `cpal` (nativo) |
+| Wake word | script de Python + clave de Picovoice | `rustpotter`, sin servicios externos |
+| Volumen | PowerShell `SendKeys` | Core Audio (WASAPI) |
+| Spotify | token en `.env` | token en el directorio de datos del usuario |
+| Temporizadores | en memoria | persistentes |
+| Tests | ninguno | 144 |
+
+El antiguo servidor `jarvis-cloud` (Node) queda sustituido por el crate `jarvis-cloud`, con el mismo protocolo.
+
+## Licencia
+
+[MIT](LICENSE)

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "La interfaz solo habla con el agente local por HTTP; no necesita permisos de Tauri.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

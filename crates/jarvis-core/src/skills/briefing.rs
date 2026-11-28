@@ -1,0 +1,113 @@
+use super::google::GoogleClient;
+use super::*;
+use crate::memory::Kind;
+use chrono::{Duration as ChronoDuration, Local, Timelike, Utc};
+use serde_json::json;
+
+/// Compone el resumen del día: saludo, fecha, clima, agenda, temporizadores y últimas notas.
+/// Cada fuente es opcional: si falla o no está configurada, simplemente se omite.
+pub async fn build_briefing(ctx: &SkillContext, google: Option<&GoogleClient>, lang: Lang) -> String {
+    let now = Local::now();
+    let greeting = match now.hour() {
+        5..=11 => lang.tr("Buenos días", "Good morning"),
+        12..=18 => lang.tr("Buenas tardes", "Good afternoon"),
+        _ => lang.tr("Buenas noches", "Good evening"),
+    };
+    let mut parts = vec![format!(
+        "{greeting}. {}",
+        lang.tr(&format!("Hoy es {}.", super::time::format_date(now, lang)), &format!("Today is {}.", super::time::format_date(now, lang)))
+    )];
+
+    if let Some(loc) = &ctx.config.location {
+        match super::weather::forecast_text(ctx, loc, 1, lang).await {
+            Ok(w) => parts.push(w),
+            Err(e) => tracing::debug!("resumen sin clima: {e}"),
+        }
+    }
+    if let Some(g) = google.filter(|g| g.is_logged_in()) {
+        let from = Utc::now();
+        match g.events_between(from, from + ChronoDuration::hours(24)).await {
+            Ok(events) if !events.is_empty() => {
+                let list: Vec<String> = events
+                    .iter()
+                    .take(5)
+                    .map(|e| if e.all_day { e.title.clone() } else { format!("{} {}", e.start.get(11..16).unwrap_or(""), e.title) })
+                    .collect();
+                parts.push(lang.tr(&format!("Tu agenda: {}.", list.join("; ")), &format!("Your agenda: {}.", list.join("; "))).to_string());
+            }
+            Ok(_) => parts.push(lang.tr("No tienes eventos hoy.", "You have no events today.").to_string()),
+            Err(e) => tracing::debug!("resumen sin agenda: {e}"),
+        }
+        if let Ok(mails) = g.unread(5).await {
+            if !mails.is_empty() {
+                parts.push(lang.tr(&format!("Tienes {} correos sin leer.", mails.len()), &format!("You have {} unread emails.", mails.len())).to_string());
+            }
+        }
+    }
+    let timers = ctx.timers.list();
+    if !timers.is_empty() {
+        let labels: Vec<String> = timers.iter().map(|t| if t.label.is_empty() { format!("#{}", t.id) } else { t.label.clone() }).collect();
+        parts.push(lang.tr(&format!("Temporizadores pendientes: {}.", labels.join(", ")), &format!("Pending timers: {}.", labels.join(", "))).to_string());
+    }
+    let notes = ctx.memory.list(Some(Kind::Note), 3);
+    if !notes.is_empty() {
+        let list: Vec<&str> = notes.iter().map(|n| n.text.as_str()).collect();
+        parts.push(lang.tr(&format!("Tus últimas notas: {}.", list.join("; ")), &format!("Your latest notes: {}.", list.join("; "))).to_string());
+    }
+    parts.join(" ")
+}
+
+pub struct Briefing {
+    pub ctx: Arc<SkillContext>,
+    pub google: Option<Arc<GoogleClient>>,
+}
+
+#[async_trait]
+impl Skill for Briefing {
+    fn name(&self) -> &str {
+        "briefing"
+    }
+    fn description(&self) -> String {
+        "Resumen del día: fecha, clima, agenda, correos sin leer, temporizadores y notas recientes. Úsalo para 'buenos días' o 'qué tengo hoy'.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    async fn run(&self, _args: Value, call: &Call) -> Result<SkillOutput, SkillError> {
+        Ok(SkillOutput::text(build_briefing(&self.ctx, self.google.as_deref(), call.lang).await))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Location;
+    use crate::skills::testutil::test_ctx_with;
+
+    #[tokio::test]
+    async fn combines_available_sources_and_skips_the_rest() {
+        let server = super::super::weather::tests::mock_weather().await;
+        let uri = server.uri();
+        let (ctx, _f, _d) = test_ctx_with(move |c| {
+            c.open_meteo_url = uri;
+            c.location = Some(Location { lat: 1.0, lon: 2.0, name: "Casa".into() });
+        });
+        ctx.timers.add_in("pasta", 600).unwrap();
+        ctx.memory.add(Kind::Note, None, "Comprar pan").unwrap();
+        let text = build_briefing(&ctx, None, Lang::Es).await;
+        assert!(text.contains("Hoy es "), "{text}");
+        assert!(text.contains("En Casa hay 21 °C"), "{text}");
+        assert!(text.contains("Temporizadores pendientes: pasta"), "{text}");
+        assert!(text.contains("Tus últimas notas: Comprar pan"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_failing_weather_service_does_not_break_the_briefing() {
+        let (ctx, _f, _d) = test_ctx_with(|c| {
+            c.open_meteo_url = "http://127.0.0.1:1".into();
+            c.location = Some(Location { lat: 1.0, lon: 2.0, name: "Casa".into() });
+        });
+        let text = build_briefing(&ctx, None, Lang::En).await;
+        assert!(text.contains("Today is") && !text.contains("In Casa"), "{text}");
+    }
+}

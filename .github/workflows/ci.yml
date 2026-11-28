@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  REQUIRE_PG: "1"
+  TEST_DATABASE_URL: postgresql://jarvis:jarvis@localhost:5432/jarvis_cloud_test
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: jarvis
+          POSTGRES_PASSWORD: jarvis
+          POSTGRES_DB: jarvis_cloud_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U jarvis" --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+      - name: Librerías del sistema (audio, pantalla, teclado)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxdo-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev libgbm-dev
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      # Las features opcionales deben seguir compilando
+      - run: cargo check -p jarvis-agent --features full
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Pruebas del núcleo y del agente en Windows
+        run: cargo test -p jarvis-core -p jarvis-agent
+      - name: Agente con voz, pantalla y teclado
+        run: cargo build --release -p jarvis-agent --features full
+      - name: Aplicación de escritorio (Tauri)
+        run: cargo build --release -p jarvis-desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-windows
+          retention-days: 7
+          path: |
+            target/release/jarvis-agent.exe
+            target/release/jarvis-desktop.exe

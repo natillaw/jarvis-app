@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/jarvis-core", "crates/jarvis-agent", "crates/jarvis-cloud", "crates/jarvis-desktop"]
+# El shell de escritorio necesita librerías del sistema (WebKitGTK en Linux): se compila aparte.
+default-members = ["crates/jarvis-core", "crates/jarvis-agent", "crates/jarvis-cloud"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["natillaw"]
+repository = "https://github.com/natillaw/jarvis-app"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

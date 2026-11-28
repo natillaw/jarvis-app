@@ -34,3 +34,5 @@ tmp/
 temp/
 *.tmp
 package-lock.json
+/target
+/crates/jarvis-desktop/gen/

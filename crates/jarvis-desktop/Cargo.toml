@@ -1,0 +1,26 @@
+[package]
+name = "jarvis-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "JARVIS: shell de escritorio (Tauri) alrededor del agente local"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-autostart = "2"
+jarvis-agent = { path = "../jarvis-agent", features = ["mic", "tts", "screen", "typing", "wakeword"] }
+jarvis-core = { path = "../jarvis-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dotenvy = "0.15"
+
+[features]
+# Requerido por Tauri al compilar la aplicación (no lo toques).
+custom-protocol = ["tauri/custom-protocol"]
