@@ -53,6 +53,7 @@ marcado como «perdido». Para que casi nunca duerma, usa el ping gratuito del p
 2. Pulsa el botón **Deploy to Render** del README (usa `render.yaml`; el repositorio debe tener ese archivo en su rama principal). Rellena `GROQ_API_KEY`, `DATABASE_URL` y `NTFY_TOPIC`. `AUTH_TOKEN` y `JARVIS_SECRET_KEY` se generan solos: cópialos del panel de Render (Environment).
 3. Cuando termine el primer despliegue, abre `https://TU-SERVICIO.onrender.com/app` y pega el `AUTH_TOKEN`.
 4. **Mantenerlo despierto:** en [UptimeRobot](https://uptimerobot.com) crea un monitor HTTP gratis sobre `https://TU-SERVICIO.onrender.com/health` cada 5 minutos. Las 750 horas gratuitas de Render al mes alcanzan para un servicio encendido todo el mes.
+   **Respaldo sin cuenta nueva:** el workflow `keepalive.yml` hace lo mismo desde GitHub. Actívalo en el repo: Settings → Secrets and variables → Actions → *Variables* → `JARVIS_URL` = tu URL de Render (solo corre desde `main`; GitHub puede retrasarlo, por eso conviene tener los dos).
 5. Un reinicio o despliegue puede ocurrir en cualquier momento: el estado se restaura desde la base (pérdida máxima: 20 s).
 
 ## 4. Avisos en el teléfono (ntfy)
