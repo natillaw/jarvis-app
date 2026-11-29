@@ -1,0 +1,23 @@
+name: Mantener despierto el servidor
+
+# Respaldo gratuito del monitor de UptimeRobot (Render gratis duerme tras 15 min sin tráfico).
+# Activación: Settings → Secrets and variables → Actions → Variables → JARVIS_URL = https://TU-SERVICIO.onrender.com
+# Limitación: GitHub puede retrasar los cron de 5 min bajo carga y desactiva los programados tras 60 días sin actividad
+# en el repositorio; por eso conviene tener también el monitor de UptimeRobot. Solo corre desde la rama principal.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    if: ${{ vars.JARVIS_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Visitar /health (reintenta mientras el servidor despierta)
+        env:
+          URL: ${{ vars.JARVIS_URL }}
+        run: curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 30 "${URL%/}/health"

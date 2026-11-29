@@ -54,7 +54,8 @@ impl Skill for Recall {
     }
     fn description(&self) -> String {
         "Busca en la memoria a largo plazo (hechos y notas) lo más relevante para una pregunta. \
-         Sin 'query' lista lo más reciente."
+         Sin 'query' lista lo más reciente. Cada resultado trae su #id y fecha: al responder, cita de cuál nota o hecho salió \
+         (p. ej. «según tu nota #3 del 28/11»)."
             .into()
     }
     fn parameters(&self) -> Value {
@@ -75,9 +76,13 @@ impl Skill for Recall {
         }
         let lines: Vec<String> = entries
             .iter()
-            .map(|e| match &e.key {
-                Some(k) => format!("#{} {k}: {}", e.id, e.text),
-                None => format!("#{} {}", e.id, e.text),
+            .map(|e| {
+                // La fecha permite citar de dónde sale cada dato («según tu nota #3 del 28/11…»).
+                let date = e.updated.with_timezone(&chrono::Local).format("%d/%m/%Y");
+                match &e.key {
+                    Some(k) => format!("#{} ({date}) {k}: {}", e.id, e.text),
+                    None => format!("#{} ({date}) {}", e.id, e.text),
+                }
             })
             .collect();
         Ok(SkillOutput::with_data(lines.join("\n"), json!(entries)))
@@ -123,6 +128,7 @@ mod tests {
 
         let r = Recall(ctx.clone()).run(json!({"query": "¿cuál es mi color favorito?"}), &call).await.unwrap();
         assert!(r.text.contains("color favorito: azul"), "{}", r.text);
+        assert!(r.text.starts_with("#1 (") && r.text.contains('/'), "cita id y fecha: {}", r.text);
         let notes = Recall(ctx.clone()).run(json!({"query": "dentista", "kind": "note"}), &call).await.unwrap();
         assert!(notes.text.contains("dentista"));
 

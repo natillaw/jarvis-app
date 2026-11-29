@@ -38,6 +38,16 @@ pub trait Store: Send + Sync {
     async fn save_message(&self, user: &str, role: &str, content: &str) -> Result<(), StoreError>;
     /// Los últimos `limit` mensajes en orden cronológico.
     async fn recent_messages(&self, user: &str, limit: i64) -> Result<Vec<MessageRow>, StoreError>;
+    /// Copias de los archivos de estado (temporizadores, tareas...) para sobrevivir a discos efímeros (Render, Fly sin volumen).
+    async fn blob_put(&self, _name: &str, _data: &[u8]) -> Result<(), StoreError> {
+        Ok(())
+    }
+    async fn blob_get(&self, _name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(None)
+    }
+    async fn blob_names(&self) -> Result<Vec<String>, StoreError> {
+        Ok(vec![])
+    }
 }
 
 // ───────────────────────── Sin almacenamiento ─────────────────────────
@@ -69,6 +79,7 @@ impl Store for NullStore {
 pub struct MemStore {
     memories: Mutex<HashMap<(String, String), String>>,
     messages: Mutex<Vec<(String, MessageRow)>>,
+    blobs: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 #[async_trait]
@@ -101,6 +112,18 @@ impl Store for MemStore {
         let all: Vec<MessageRow> = self.messages.lock().unwrap().iter().filter(|(u, _)| u == user).map(|(_, m)| m.clone()).collect();
         let skip = all.len().saturating_sub(limit.max(0) as usize);
         Ok(all[skip..].to_vec())
+    }
+    async fn blob_put(&self, name: &str, data: &[u8]) -> Result<(), StoreError> {
+        self.blobs.lock().unwrap().insert(name.into(), data.to_vec());
+        Ok(())
+    }
+    async fn blob_get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.blobs.lock().unwrap().get(name).cloned())
+    }
+    async fn blob_names(&self) -> Result<Vec<String>, StoreError> {
+        let mut v: Vec<String> = self.blobs.lock().unwrap().keys().cloned().collect();
+        v.sort();
+        Ok(v)
     }
 }
 
@@ -139,6 +162,10 @@ impl PgStore {
                 content TEXT NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
             "CREATE INDEX IF NOT EXISTS jarvis_messages_user_time_idx ON jarvis_messages(user_id, created_at DESC)",
+            "CREATE TABLE IF NOT EXISTS jarvis_blobs (
+                name TEXT PRIMARY KEY,
+                data BYTEA NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
         ] {
             sqlx::query(stmt).execute(&self.pool).await?;
         }
@@ -193,6 +220,23 @@ impl Store for PgStore {
         v.reverse();
         Ok(v)
     }
+
+    async fn blob_put(&self, name: &str, data: &[u8]) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO jarvis_blobs (name, data) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()")
+            .bind(name)
+            .bind(data)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn blob_get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(sqlx::query("SELECT data FROM jarvis_blobs WHERE name = $1").bind(name).fetch_optional(&self.pool).await?.map(|r| r.get("data")))
+    }
+
+    async fn blob_names(&self) -> Result<Vec<String>, StoreError> {
+        Ok(sqlx::query("SELECT name FROM jarvis_blobs ORDER BY name").fetch_all(&self.pool).await?.iter().map(|r| r.get("name")).collect())
+    }
 }
 
 #[cfg(test)]
@@ -204,7 +248,7 @@ mod tests {
         let url = std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| "postgresql://taskmanager:taskmanager@localhost:5432/jarvis_cloud_test".into());
         match PgStore::connect(&url, false).await {
             Ok(s) => {
-                sqlx::query("TRUNCATE jarvis_memories, jarvis_messages").execute(s.pool()).await.unwrap();
+                sqlx::query("TRUNCATE jarvis_memories, jarvis_messages, jarvis_blobs").execute(s.pool()).await.unwrap();
                 Some(s)
             }
             Err(e) if std::env::var("REQUIRE_PG").is_ok() => panic!("REQUIRE_PG está activo pero no hay Postgres: {e}"),
@@ -230,6 +274,14 @@ mod tests {
         let recent = store.recent_messages("u1", 2).await.unwrap();
         assert_eq!(recent.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(), vec!["m1", "m2"], "últimos 2, en orden cronológico");
         assert_eq!(recent[0].role, "assistant");
+
+        assert!(store.blob_get("tasks.json").await.unwrap().is_none());
+        store.blob_put("tasks.json", b"uno").await.unwrap();
+        store.blob_put("tasks.json", b"dos").await.unwrap(); // misma clave: reemplaza
+        store.blob_put("jobs.json", &[0, 255, 7]).await.unwrap(); // binario arbitrario
+        assert_eq!(store.blob_get("tasks.json").await.unwrap().unwrap(), b"dos");
+        assert_eq!(store.blob_get("jobs.json").await.unwrap().unwrap(), vec![0, 255, 7]);
+        assert_eq!(store.blob_names().await.unwrap(), vec!["jobs.json", "tasks.json"]);
     }
 
     #[tokio::test]

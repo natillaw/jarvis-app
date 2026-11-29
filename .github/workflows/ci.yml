@@ -34,6 +34,16 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # La PWA con un navegador real contra el binario real del cloud (incluye el despertar de un hosting dormido)
+      - name: Prueba de extremo a extremo de la PWA
+        run: |
+          cargo build -p jarvis-cloud
+          export AUTH_TOKEN=token-de-ci-0123456789abcdef0123456789 PORT=3055 JARVIS_DATA_DIR=$RUNNER_TEMP/jarvis-data
+          ./target/debug/jarvis-cloud &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:3055/health && break; sleep 1; done
+          mkdir -p $RUNNER_TEMP/e2e && cp e2e/pwa.mjs $RUNNER_TEMP/e2e/ && cd $RUNNER_TEMP/e2e
+          npm init -y >/dev/null && npm i playwright && npx playwright install --with-deps chromium
+          BASE=http://127.0.0.1:3055 TOKEN=$AUTH_TOKEN node pwa.mjs
       # Las features opcionales deben seguir compilando
       - run: cargo check -p jarvis-agent --features full
 

@@ -38,6 +38,23 @@ pub async fn build_briefing(ctx: &SkillContext, google: Option<&GoogleClient>, l
             Ok(_) => parts.push(lang.tr("No tienes eventos hoy.", "You have no events today.").to_string()),
             Err(e) => tracing::debug!("resumen sin agenda: {e}"),
         }
+        // Novedades de empleo: correos de las empresas donde postulaste (solo se proponen; el usuario confirma).
+        let apps = ctx.jobs.list(None);
+        if !apps.is_empty() {
+            if let Ok(mails) = g.search_mail(super::jobs::SCAN_QUERY, 25).await {
+                let news = super::jobs::propose(&apps, &mails);
+                if !news.is_empty() {
+                    let list: Vec<String> = news.iter().take(3).map(|p| format!("{} ({})", p.company, p.to.label_es())).collect();
+                    parts.push(
+                        lang.tr(
+                            &format!("Novedades de empleo: {}. Dime «revisa mis postulaciones» para aplicarlas.", list.join(", ")),
+                            &format!("Job news: {}. Say \"check my applications\" to apply them.", list.join(", ")),
+                        )
+                        .to_string(),
+                    );
+                }
+            }
+        }
         if let Ok(mails) = g.unread(5).await {
             if !mails.is_empty() {
                 parts.push(lang.tr(&format!("Tienes {} correos sin leer.", mails.len()), &format!("You have {} unread emails.", mails.len())).to_string());
@@ -48,6 +65,19 @@ pub async fn build_briefing(ctx: &SkillContext, google: Option<&GoogleClient>, l
     if !timers.is_empty() {
         let labels: Vec<String> = timers.iter().map(|t| if t.label.is_empty() { format!("#{}", t.id) } else { t.label.clone() }).collect();
         parts.push(lang.tr(&format!("Temporizadores pendientes: {}.", labels.join(", ")), &format!("Pending timers: {}.", labels.join(", "))).to_string());
+    }
+    let tasks = ctx.tasks.list(false);
+    if !tasks.is_empty() {
+        let list: Vec<&str> = tasks.iter().take(5).map(|t| t.text.as_str()).collect();
+        parts.push(lang.tr(&format!("Pendientes: {}.", list.join("; ")), &format!("To do: {}.", list.join("; "))).to_string());
+    }
+    let followups = ctx.jobs.due_followups(Utc::now(), 7);
+    if !followups.is_empty() {
+        let list: Vec<&str> = followups.iter().take(5).map(|a| a.company.as_str()).collect();
+        parts.push(
+            lang.tr(&format!("Sin respuesta hace más de una semana: {}.", list.join(", ")), &format!("No reply for over a week: {}.", list.join(", ")))
+                .to_string(),
+        );
     }
     let notes = ctx.memory.list(Some(Kind::Note), 3);
     if !notes.is_empty() {
@@ -82,7 +112,7 @@ impl Skill for Briefing {
 mod tests {
     use super::*;
     use crate::config::Location;
-    use crate::skills::testutil::test_ctx_with;
+    use crate::skills::testutil::{test_ctx, test_ctx_with};
 
     #[tokio::test]
     async fn combines_available_sources_and_skips_the_rest() {
@@ -99,6 +129,17 @@ mod tests {
         assert!(text.contains("En Casa hay 21 °C"), "{text}");
         assert!(text.contains("Temporizadores pendientes: pasta"), "{text}");
         assert!(text.contains("Tus últimas notas: Comprar pan"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn includes_pending_tasks_and_stale_applications() {
+        let (ctx, _f, _d) = test_ctx();
+        ctx.tasks.add("llamar al banco", None).unwrap();
+        let a = ctx.jobs.add("Acme", "Dev", crate::board::JobStatus::Applied, None, "").unwrap();
+        let text = build_briefing(&ctx, None, Lang::Es).await;
+        assert!(text.contains("Pendientes: llamar al banco."), "{text}");
+        assert!(!text.contains("Sin respuesta"), "{text}");
+        assert_eq!(ctx.jobs.due_followups(Utc::now() + ChronoDuration::days(8), 7)[0].id, a.id);
     }
 
     #[tokio::test]

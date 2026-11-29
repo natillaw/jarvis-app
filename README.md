@@ -66,7 +66,11 @@ modelo** (ruta rápida: milisegundos y funciona sin internet). El resto pasa por
 | **Casa inteligente** (Home Assistant) | «enciende la luz de la sala» | `HOME_ASSISTANT_URL/TOKEN` |
 | Steam | «¿a qué juego?» | tu [steam-backlog-picker](https://github.com/natillaw/steam-backlog-picker) |
 | **Plugins externos** (cualquier lenguaje) | los que tú escribas | carpeta de plugins |
-| **Móvil** vía cloud | desde el teléfono: «abre Chrome en mi PC» | `jarvis-cloud` desplegado |
+| **Móvil (PWA) con el PC apagado**: agenda, correo, clima, notas, tareas, recordatorios y resumen diario corren en el servidor | «apunta que…, avísame mañana a las 9» | `jarvis-cloud` desplegado ([guía](docs/DEPLOY.md)) |
+| **Avisos al teléfono** (ntfy) | recordatorios, resumen matutino, seguimiento de postulaciones | `NTFY_TOPIC` |
+| **Tareas y captura rápida** | «apunta que tengo que llamar al banco» | — |
+| **Tablero de postulaciones** (estado, entrevistas al calendario, seguimiento a los 7 días) | «registra una postulación en Acme como Backend» | — |
+| **PC desde el móvil** | «abre Chrome en mi PC» (si el PC está apagado, te lo dice) | PC conectado al cloud |
 | **Modo sin internet** | todo lo local + LLM local | Ollama o llama.cpp |
 | **Panel de latencia** (STT/LLM/TTS/habilidades, p50 y p95) | botón *MÉTRICAS* | — |
 
@@ -189,18 +193,24 @@ con nombres repetidos se ignoran con un aviso en el log.
 
 ## Despliegue del cloud
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/natillaw/jarvis-app)
+
+Guía completa (dónde alojarlo, coste real, ntfy, PWA, Google): **[docs/DEPLOY.md](docs/DEPLOY.md)**. Resumen:
+
 ```bash
-docker build -f crates/jarvis-cloud/Dockerfile -t jarvis-cloud .
+fly launch --no-deploy --copy-config && fly volumes create jarvis_data --size 1   # fly.toml incluido
+fly secrets set AUTH_TOKEN=$(openssl rand -hex 32) GROQ_API_KEY=... NTFY_TOPIC=jarvis-$(openssl rand -hex 8)
+fly deploy                                                                          # luego abre https://TU-APP.fly.dev/app
 ```
 
-En Render: servicio web con ese Dockerfile y las variables de [`crates/jarvis-cloud/.env.example`](crates/jarvis-cloud/.env.example).
-`AUTH_TOKEN` es obligatorio (mínimo 24 caracteres): el servidor se niega a arrancar sin él. Después, en el PC:
-`CLOUD_HTTP_URL=https://tu-servicio.onrender.com` y el mismo `AUTH_TOKEN`.
+También hay `render.yaml` (plan gratuito, con sus límites explicados) y el `Dockerfile`. Variables:
+[`crates/jarvis-cloud/.env.example`](crates/jarvis-cloud/.env.example). `AUTH_TOKEN` (≥ 24 caracteres) es obligatorio. Qué viene
+después: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Desarrollo
 
 ```bash
-cargo test --workspace                          # 144 tests (el cloud necesita Postgres; ver abajo)
+cargo test --workspace                          # más de 180 tests (el cloud necesita Postgres; ver abajo)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
@@ -221,7 +231,8 @@ servidores locales (`wiremock`), y el sistema operativo (volumen, portapapeles, 
 | Interfaz web | Probada con un navegador real (Playwright) contra el agente real |
 | Compilación para Windows (`x86_64-pc-windows-gnu`) del agente con todas las features y del shell de Tauri | Compila; **no se ha ejecutado en Windows** |
 | Volumen nativo de Windows (Core Audio), micrófono, TTS, captura de pantalla, teclado, palabra de activación, atajo global y bandeja | **Sin probar con hardware real** |
-| Dockerfile del cloud | Sin construir |
+| Cloud: asistente en el servidor, API, PWA (navegador real), copia/restauración del estado en PostgreSQL con el binario real | Probado en Linux |
+| Dockerfile del cloud, `fly.toml`, `render.yaml`, avisos ntfy contra el servicio real, Google OAuth en el servidor | **Sin probar** (solo contra simulaciones) |
 
 ## De la v1 (Node/Electron) a la v2 (Rust)
 

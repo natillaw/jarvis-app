@@ -1,0 +1,23 @@
+# Blueprint de Render (plan gratuito). Ojo: el plan gratis se duerme a los 15 min sin tráfico y tiene disco efímero;
+# docs/DEPLOY.md explica cómo mantenerlo despierto y dónde guardar el estado (Neon/Supabase, NO el Postgres de Render).
+services:
+  - type: web
+    name: jarvis-cloud
+    runtime: docker
+    plan: free
+    dockerfilePath: ./crates/jarvis-cloud/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - { key: TZ, value: America/Bogota }
+      - { key: DATABASE_SSL, value: "true" }
+      - { key: AUTH_TOKEN, generateValue: true }   # cópialo desde el panel para pegarlo en la app
+      - { key: GROQ_API_KEY, sync: false }
+      - { key: GEMINI_API_KEY, sync: false }
+      - { key: DATABASE_URL, sync: false }
+      - { key: NTFY_TOPIC, sync: false }
+      - { key: JARVIS_BRIEFING_TIME, value: "07:30" }
+      - { key: JARVIS_LAT, sync: false }
+      - { key: JARVIS_LON, sync: false }
+      - { key: JARVIS_CITY, sync: false }
+      - { key: JARVIS_SECRET_KEY, generateValue: true }

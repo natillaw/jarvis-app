@@ -1,0 +1,34 @@
+# Despliegue en Fly.io (~2-4 USD/mes): fly launch --no-deploy --copy-config  →  ver docs/DEPLOY.md
+app = "jarvis-CAMBIA-ESTE-NOMBRE"
+primary_region = "bog"   # cámbiala por la más cercana: fly platform regions
+
+[build]
+  dockerfile = "crates/jarvis-cloud/Dockerfile"
+
+[env]
+  TZ = "America/Bogota"
+  JARVIS_BRIEFING_TIME = "07:30"
+  DATABASE_SSL = "true"
+
+[mounts]
+  source = "jarvis_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  # Imprescindible: si la máquina se duerme, los recordatorios y el resumen diario no se envían.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "15s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

@@ -1,5 +1,6 @@
 //! Configuración del asistente, leída del entorno (y de un `.env` opcional).
 
+use crate::store::SecretKey;
 use chrono::NaiveTime;
 use std::path::PathBuf;
 
@@ -28,6 +29,14 @@ pub struct CloudConfig {
     pub http_url: String,
     pub ws_url: String,
     pub token: String,
+}
+
+/// Notificaciones push al teléfono con [ntfy](https://ntfy.sh) (gratis, sin cuenta; el tema es el secreto).
+#[derive(Debug, Clone)]
+pub struct NtfyConfig {
+    pub url: String,
+    pub topic: String,
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +72,9 @@ pub struct Config {
     pub spotify: Option<SpotifyConfig>,
     pub google: Option<GoogleConfig>,
     pub cloud: Option<CloudConfig>,
+    pub ntfy: Option<NtfyConfig>,
+    /// Cifra en reposo los tokens de Google/Spotify (`JARVIS_SECRET_KEY`, ≥ 32 caracteres).
+    pub secret_key: Option<SecretKey>,
     pub tts_voice_es: String,
     pub tts_voice_en: String,
     pub plugins_dir: PathBuf,
@@ -139,6 +151,18 @@ impl Config {
             CloudConfig { http_url, ws_url, token: g("AUTH_TOKEN").unwrap_or_default() }
         });
 
+        let ntfy = match g("NTFY_TOPIC") {
+            Some(topic) => {
+                // El tema funciona como contraseña: cualquiera que lo conozca puede leer y publicar.
+                if topic.len() < 12 || !topic.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                    return Err("NTFY_TOPIC debe tener ≥ 12 caracteres alfanuméricos (o - _) y ser difícil de adivinar".into());
+                }
+                Some(NtfyConfig { url: g("NTFY_URL").unwrap_or_else(|| "https://ntfy.sh".into()).trim_end_matches('/').into(), topic, token: g("NTFY_TOKEN") })
+            }
+            None => None,
+        };
+        let secret_key = g("JARVIS_SECRET_KEY").map(|k| SecretKey::from_passphrase(&k)).transpose()?;
+
         Ok(Config {
             groq_api_key: g("GROQ_API_KEY"),
             groq_base_url: g("GROQ_BASE_URL").unwrap_or_else(|| "https://api.groq.com/openai/v1".into()),
@@ -163,6 +187,8 @@ impl Config {
             spotify,
             google,
             cloud,
+            ntfy,
+            secret_key,
             tts_voice_es: g("TTS_VOICE_ES").unwrap_or_else(|| "es-MX-DaliaNeural".into()),
             tts_voice_en: g("TTS_VOICE_EN").unwrap_or_else(|| "en-US-GuyNeural".into()),
             open_meteo_url: "https://api.open-meteo.com/v1".into(),
@@ -194,6 +220,17 @@ mod tests {
     fn cfg(pairs: &[(&str, &str)]) -> Result<Config, String> {
         let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         Config::from_lookup(move |k| map.get(k).cloned())
+    }
+
+    #[test]
+    fn ntfy_topic_and_secret_key_are_validated() {
+        assert!(cfg(&[("NTFY_TOPIC", "corto")]).is_err());
+        assert!(cfg(&[("NTFY_TOPIC", "tema con espacios!!")]).is_err());
+        let c = cfg(&[("NTFY_TOPIC", "jarvis-4f9a1c2b7e"), ("NTFY_URL", "https://ntfy.example.com/")]).unwrap();
+        let n = c.ntfy.unwrap();
+        assert_eq!((n.url.as_str(), n.topic.as_str()), ("https://ntfy.example.com", "jarvis-4f9a1c2b7e"));
+        assert!(cfg(&[("JARVIS_SECRET_KEY", "corta")]).is_err());
+        assert!(cfg(&[("JARVIS_SECRET_KEY", &"k".repeat(40))]).unwrap().secret_key.is_some());
     }
 
     #[test]

@@ -47,7 +47,7 @@ pub async fn handle(socket: WebSocket, state: Arc<AppState>, ip: Option<IpAddr>)
         Ok(Some(msg)) if msg["type"] == "auth" && msg["token"].as_str().is_some_and(|t| state.token_ok(t)) => {
             let role = if msg["role"] == "agent" { Role::Agent } else { Role::Mobile };
             if role == Role::Agent {
-                *state.agent.lock().unwrap() = Some(tx.clone());
+                *state.relay.agent.lock().unwrap() = Some(tx.clone());
             }
             send(json!({"type": "auth_ok", "role": if role == Role::Agent { "agent" } else { "mobile" }}));
             role
@@ -116,7 +116,7 @@ pub async fn handle(socket: WebSocket, state: Arc<AppState>, ip: Option<IpAddr>)
             },
             (Role::Agent, "command_result") => {
                 if let Some(id) = msg["id"].as_str() {
-                    if let Some(done) = state.pending.lock().unwrap().remove(id) {
+                    if let Some(done) = state.relay.pending.lock().unwrap().remove(id) {
                         let _ = done.send(msg["result"].clone());
                     }
                 }
@@ -127,7 +127,7 @@ pub async fn handle(socket: WebSocket, state: Arc<AppState>, ip: Option<IpAddr>)
 
     // 3. Desconexión: si era el agente, se libera su hueco (solo si sigue siendo este socket)
     if role == Role::Agent {
-        let mut slot = state.agent.lock().unwrap();
+        let mut slot = state.relay.agent.lock().unwrap();
         if slot.as_ref().is_some_and(|current| current.same_channel(&tx)) {
             *slot = None;
         }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::GoogleConfig;
-use crate::store::JsonStore;
+use crate::store::{JsonStore, SecretKey};
 use base64::Engine;
 use chrono::{DateTime, Duration, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,14 @@ pub struct CalEvent {
     pub all_day: bool,
 }
 
+/// Correo con los metadatos que usa el tablero de empleo (nunca el cuerpo).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct MailItem {
+    pub from: String,
+    pub subject: String,
+    pub date: String,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct MailSummary {
     pub from: String,
@@ -50,7 +58,12 @@ fn b64url(bytes: &[u8]) -> String {
 
 impl GoogleClient {
     pub fn new(cfg: GoogleConfig, http: reqwest::Client, data_dir: &std::path::Path) -> std::io::Result<Self> {
-        Self::with_urls(
+        Self::new_sealed(cfg, http, data_dir, None)
+    }
+
+    /// Con `key`, los tokens se guardan cifrados (AES-256-GCM) en el disco.
+    pub fn new_sealed(cfg: GoogleConfig, http: reqwest::Client, data_dir: &std::path::Path, key: Option<&SecretKey>) -> std::io::Result<Self> {
+        Self::with_urls_sealed(
             cfg,
             http,
             data_dir,
@@ -58,6 +71,7 @@ impl GoogleClient {
             "https://oauth2.googleapis.com/token",
             "https://www.googleapis.com/calendar/v3",
             "https://gmail.googleapis.com/gmail/v1",
+            key,
         )
     }
 
@@ -70,10 +84,24 @@ impl GoogleClient {
         calendar_url: &str,
         gmail_url: &str,
     ) -> std::io::Result<Self> {
+        Self::with_urls_sealed(cfg, http, data_dir, auth_url, token_url, calendar_url, gmail_url, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_urls_sealed(
+        cfg: GoogleConfig,
+        http: reqwest::Client,
+        data_dir: &std::path::Path,
+        auth_url: &str,
+        token_url: &str,
+        calendar_url: &str,
+        gmail_url: &str,
+        key: Option<&SecretKey>,
+    ) -> std::io::Result<Self> {
         Ok(Self {
             cfg,
             http,
-            tokens: JsonStore::open(data_dir.join("google.json"))?,
+            tokens: JsonStore::open_sealed(data_dir.join("google.json"), key)?,
             auth_url: auth_url.into(),
             token_url: token_url.into(),
             calendar_url: calendar_url.trim_end_matches('/').into(),
@@ -222,6 +250,36 @@ impl GoogleClient {
                     .to_string()
             };
             out.push(MailSummary { from: header("From"), subject: header("Subject") });
+        }
+        Ok(out)
+    }
+
+    /// Busca correos con una consulta de Gmail y devuelve solo remitente, asunto y fecha.
+    pub async fn search_mail(&self, query: &str, max: usize) -> Result<Vec<MailItem>, SkillError> {
+        let list = self.get(&format!("{}/users/me/messages", self.gmail_url), &[("q", query.to_string()), ("maxResults", max.to_string())]).await?;
+        let mut out = vec![];
+        for m in list["messages"].as_array().into_iter().flatten().take(max) {
+            let Some(id) = m["id"].as_str() else { continue };
+            let msg = self
+                .get(
+                    &format!("{}/users/me/messages/{id}", self.gmail_url),
+                    &[
+                        ("format", "metadata".into()),
+                        ("metadataHeaders", "From".into()),
+                        ("metadataHeaders", "Subject".into()),
+                        ("metadataHeaders", "Date".into()),
+                    ],
+                )
+                .await?;
+            let header = |name: &str| {
+                msg.pointer("/payload/headers")
+                    .and_then(Value::as_array)
+                    .and_then(|hs| hs.iter().find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))))
+                    .and_then(|h| h["value"].as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            out.push(MailItem { from: header("From"), subject: header("Subject"), date: header("Date") });
         }
         Ok(out)
     }
@@ -468,6 +526,27 @@ mod tests {
         assert!(!sent);
         // inyección de cabeceras
         assert!(s.run(json!({"action": "draft", "to": "a@b.com\r\nBcc: x@y.com", "subject": "s", "body": "b"}), &call).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn searches_mail_returning_only_metadata() {
+        let server = MockServer::start().await;
+        let (c, _d) = client(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/gmail/users/me/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"messages": [{"id": "m1"}]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/gmail/users/me/messages/m1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"snippet": "cuerpo secreto", "payload": {"headers": [
+                {"name": "From", "value": "rrhh@acme.com"}, {"name": "Subject", "value": "Entrevista"}, {"name": "Date", "value": "Mon, 30 Nov 2026"}]}})))
+            .mount(&server)
+            .await;
+        let r = c.search_mail("newer_than:7d", 5).await.unwrap();
+        assert_eq!(r, vec![MailItem { from: "rrhh@acme.com".into(), subject: "Entrevista".into(), date: "Mon, 30 Nov 2026".into() }]);
+        let q = server.received_requests().await.unwrap().iter().find(|r| r.url.path().ends_with("/messages")).unwrap().url.query().unwrap().to_string();
+        assert!(q.contains("newer_than"), "{q}");
     }
 
     #[tokio::test]
