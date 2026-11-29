@@ -193,6 +193,8 @@ con nombres repetidos se ignoran con un aviso en el log.
 
 ## Despliegue del cloud
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/natillaw/jarvis-app)
+
 Guía completa (dónde alojarlo, coste real, ntfy, PWA, Google): **[docs/DEPLOY.md](docs/DEPLOY.md)**. Resumen:
 
 ```bash
@@ -208,7 +210,7 @@ después: [docs/ROADMAP.md](docs/ROADMAP.md).
 ## Desarrollo
 
 ```bash
-cargo test --workspace                          # ~190 tests (el cloud necesita Postgres; ver abajo)
+cargo test --workspace                          # más de 180 tests (el cloud necesita Postgres; ver abajo)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```

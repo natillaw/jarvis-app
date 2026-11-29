@@ -14,6 +14,35 @@ pub struct Task {
     pub created: DateTime<Utc>,
     pub remind_at: Option<DateTime<Utc>>,
     pub done: bool,
+    /// Hábito: al marcarla como hecha se crea la siguiente repetición.
+    #[serde(default)]
+    pub repeat: Option<Repeat>,
+    /// Veces que se completó (racha de un hábito).
+    #[serde(default)]
+    pub completions: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Repeat {
+    Daily,
+    Weekly,
+}
+
+impl Repeat {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "daily" | "diario" | "diaria" | "cada día" | "cada dia" => Some(Self::Daily),
+            "weekly" | "semanal" | "cada semana" => Some(Self::Weekly),
+            _ => None,
+        }
+    }
+    fn step(self) -> Duration {
+        match self {
+            Self::Daily => Duration::days(1),
+            Self::Weekly => Duration::days(7),
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -32,9 +61,13 @@ impl TaskBoard {
     }
 
     pub fn add(&self, text: &str, remind_at: Option<DateTime<Utc>>) -> std::io::Result<Task> {
+        self.add_repeating(text, remind_at, None)
+    }
+
+    pub fn add_repeating(&self, text: &str, remind_at: Option<DateTime<Utc>>, repeat: Option<Repeat>) -> std::io::Result<Task> {
         self.store.update(|d| {
             d.next_id += 1;
-            let t = Task { id: d.next_id, text: text.trim().to_string(), created: Utc::now(), remind_at, done: false };
+            let t = Task { id: d.next_id, text: text.trim().to_string(), created: Utc::now(), remind_at, done: false, repeat, completions: 0 };
             d.tasks.push(t.clone());
             t
         })
@@ -50,7 +83,40 @@ impl TaskBoard {
     }
 
     pub fn complete(&self, id: u64) -> std::io::Result<bool> {
-        self.store.update(|d| d.tasks.iter_mut().find(|t| t.id == id).map(|t| t.done = true).is_some())
+        Ok(self.complete_task(id)?.is_some())
+    }
+
+    /// Marca como hecha. Si es un hábito, devuelve la siguiente repetición ya creada (con su hora de aviso).
+    pub fn complete_task(&self, id: u64) -> std::io::Result<Option<(Task, Option<Task>)>> {
+        self.store.update(|d| {
+            let t = d.tasks.iter_mut().find(|t| t.id == id)?;
+            if t.done {
+                return Some((t.clone(), None));
+            }
+            t.done = true;
+            t.completions += 1;
+            let done = t.clone();
+            let next = done.repeat.map(|r| {
+                // El siguiente aviso es el siguiente hueco futuro, aunque llevaras días sin marcarlo.
+                let mut at = done.remind_at.unwrap_or_else(Utc::now) + r.step();
+                while at <= Utc::now() {
+                    at += r.step();
+                }
+                d.next_id += 1;
+                let n = Task {
+                    id: d.next_id,
+                    text: done.text.clone(),
+                    created: Utc::now(),
+                    remind_at: Some(at),
+                    done: false,
+                    repeat: done.repeat,
+                    completions: done.completions,
+                };
+                d.tasks.push(n.clone());
+                n
+            });
+            Some((done, next))
+        })
     }
 
     pub fn remove(&self, id: u64) -> std::io::Result<bool> {
@@ -275,6 +341,26 @@ mod tests {
         assert_eq!(b.list(false).len(), 2);
         assert_eq!(b.list(true).last().unwrap().id, sooner.id, "las hechas van al final");
         assert!(b.remove(none.id).unwrap());
+    }
+
+    #[test]
+    fn completing_a_habit_schedules_the_next_one_and_keeps_the_streak() {
+        let d = tempfile::tempdir().unwrap();
+        let b = TaskBoard::open(d.path().join("t.json")).unwrap();
+        let h = b.add_repeating("tomar agua", Some(Utc::now() - Duration::days(3)), Some(Repeat::Daily)).unwrap();
+        let (done, next) = b.complete_task(h.id).unwrap().unwrap();
+        let next = next.expect("hay siguiente");
+        assert!(done.done && next.id != h.id && !next.done);
+        assert!(next.remind_at.unwrap() > Utc::now(), "salta los días que no marcaste");
+        assert_eq!((next.completions, next.repeat), (1, Some(Repeat::Daily)));
+        // marcarla dos veces no duplica la repetición
+        assert!(b.complete_task(h.id).unwrap().unwrap().1.is_none());
+        assert_eq!(b.list(false).len(), 1);
+        // una tarea normal no se repite
+        let t = b.add("única", None).unwrap();
+        assert!(b.complete_task(t.id).unwrap().unwrap().1.is_none());
+        assert!(b.complete_task(999).unwrap().is_none());
+        assert_eq!(Repeat::parse("Semanal"), Some(Repeat::Weekly));
     }
 
     #[test]

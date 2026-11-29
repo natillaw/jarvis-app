@@ -38,6 +38,23 @@ pub async fn build_briefing(ctx: &SkillContext, google: Option<&GoogleClient>, l
             Ok(_) => parts.push(lang.tr("No tienes eventos hoy.", "You have no events today.").to_string()),
             Err(e) => tracing::debug!("resumen sin agenda: {e}"),
         }
+        // Novedades de empleo: correos de las empresas donde postulaste (solo se proponen; el usuario confirma).
+        let apps = ctx.jobs.list(None);
+        if !apps.is_empty() {
+            if let Ok(mails) = g.search_mail(super::jobs::SCAN_QUERY, 25).await {
+                let news = super::jobs::propose(&apps, &mails);
+                if !news.is_empty() {
+                    let list: Vec<String> = news.iter().take(3).map(|p| format!("{} ({})", p.company, p.to.label_es())).collect();
+                    parts.push(
+                        lang.tr(
+                            &format!("Novedades de empleo: {}. Dime «revisa mis postulaciones» para aplicarlas.", list.join(", ")),
+                            &format!("Job news: {}. Say \"check my applications\" to apply them.", list.join(", ")),
+                        )
+                        .to_string(),
+                    );
+                }
+            }
+        }
         if let Ok(mails) = g.unread(5).await {
             if !mails.is_empty() {
                 parts.push(lang.tr(&format!("Tienes {} correos sin leer.", mails.len()), &format!("You have {} unread emails.", mails.len())).to_string());

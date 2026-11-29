@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS — asistente personal en Rust</title>
+<meta name="description" content="Asistente de voz de escritorio y móvil escrito en Rust: agenda, correo (solo borradores), tareas, búsqueda de empleo y control del PC.">
+<style>
+  :root { --arc:#00c8ff; --bg:#020d12; --txt:#d8f6ff; --mut:#8ab; --line:rgba(0,200,255,.4); }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--txt); font:17px/1.6 system-ui,sans-serif; }
+  a { color:var(--arc); }
+  .wrap { max-width:960px; margin:0 auto; padding:0 1.2rem; }
+  header { padding:4rem 0 2rem; text-align:center; background:radial-gradient(ellipse at 50% 0,rgba(0,100,140,.35),transparent 70%); }
+  h1 { font:700 3rem ui-monospace,Consolas,monospace; letter-spacing:.35em; color:var(--arc); }
+  header p { color:var(--mut); max-width:40rem; margin:1rem auto 0; }
+  .cta { display:inline-block; margin:1.5rem .4rem 0; padding:.7rem 1.3rem; border:1px solid var(--arc); border-radius:8px; text-decoration:none; }
+  h2 { font:600 1rem ui-monospace,Consolas,monospace; letter-spacing:.2em; text-transform:uppercase; color:var(--arc); margin:3rem 0 1rem; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:1rem; }
+  .card { border:1px solid var(--line); border-radius:10px; padding:1rem 1.1rem; background:rgba(0,200,255,.05); }
+  .card h3 { font-size:1rem; margin-bottom:.3rem; }
+  .card p { color:var(--mut); font-size:.95rem; }
+  .shots { display:flex; gap:1rem; overflow-x:auto; padding-bottom:.5rem; }
+  .shots img { height:480px; width:auto; border:1px solid var(--line); border-radius:12px; flex:none; }
+  .desk img { width:100%; border:1px solid var(--line); border-radius:12px; }
+  table { width:100%; border-collapse:collapse; font-size:.95rem; }
+  td,th { border-bottom:1px solid var(--line); padding:.5rem .4rem; text-align:left; vertical-align:top; }
+  footer { color:var(--mut); text-align:center; padding:3rem 0; font-size:.9rem; }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>JARVIS</h1>
+  <p>Un asistente personal escrito en <strong>Rust</strong>: un ejecutable de ~10 MB en el PC y un servidor en la nube que sigue trabajando con el PC apagado. Se maneja por voz o texto, desde el escritorio o el móvil.</p>
+  <a class="cta" href="https://github.com/natillaw/jarvis-app">Código en GitHub</a>
+  <a class="cta" href="DEPLOY.md">Guía de despliegue</a>
+</div></header>
+
+<main class="wrap">
+  <h2>Qué hace</h2>
+  <div class="grid">
+    <div class="card"><h3>Con el PC apagado</h3><p>Agenda, clima, notas, tareas, recordatorios y resumen diario corren en el servidor y llegan al teléfono como notificación (ntfy).</p></div>
+    <div class="card"><h3>Búsqueda de empleo</h3><p>Tablero de postulaciones con estados, entrevistas que van a tu calendario, seguimiento a los 7 días y novedades detectadas en tus correos (las confirmas tú).</p></div>
+    <div class="card"><h3>Control del PC</h3><p>Abrir apps, volumen, archivos, pantalla. Desde el móvil, vía relé; las órdenes remotas nunca pueden apagar el equipo.</p></div>
+    <div class="card"><h3>Gmail solo con borradores</h3><p>No existe código que envíe correos. Los tokens de Google se guardan cifrados (AES-256-GCM).</p></div>
+    <div class="card"><h3>Hábitos y captura rápida</h3><p>«Apunta que…, avísame mañana a las 9». Tareas que se repiten y llevan racha.</p></div>
+    <div class="card"><h3>Memoria con citas</h3><p>Notas y hechos con búsqueda por relevancia; las respuestas citan de qué nota salen.</p></div>
+  </div>
+
+  <h2>En el móvil (PWA instalable)</h2>
+  <div class="shots">
+    <img src="img/pwa-chat.png" alt="Chat de JARVIS en el móvil" loading="lazy">
+    <img src="img/pwa-tasks.png" alt="Lista de tareas con un hábito y su racha" loading="lazy">
+    <img src="img/pwa-jobs.png" alt="Tablero de postulaciones con estados" loading="lazy">
+    <img src="img/pwa-settings.png" alt="Estado: PC, Google, avisos" loading="lazy">
+  </div>
+
+  <h2>En el escritorio</h2>
+  <div class="desk"><img src="screenshot-ui.png" alt="Interfaz de escritorio de JARVIS" loading="lazy"></div>
+
+  <h2>Cómo está hecho y qué está probado</h2>
+  <table>
+    <tr><th>Arquitectura</th><td>4 crates: <code>jarvis-core</code> (agente, habilidades, memoria), <code>jarvis-agent</code> (servidor local, voz), <code>jarvis-cloud</code> (servidor 24/7, API, PWA), <code>jarvis-desktop</code> (Tauri).</td></tr>
+    <tr><th>Pruebas</th><td>Más de 180 pruebas automáticas; Groq, Gemini, Google, Spotify y ntfy se simulan. El servidor se probó con el binario real, PostgreSQL y un navegador real (incluido el despertar de un hosting que duerme).</td></tr>
+    <tr><th>Seguridad</th><td>Token en tiempo constante y bloqueo por IP, CSP estricta sin scripts en línea, confirmación obligatoria en acciones de riesgo comprobada por el código (no por el prompt), el texto de correos y web se trata como datos.</td></tr>
+    <tr><th>Honestidad</th><td>El README lista qué no se ha probado todavía (el <code>.exe</code> en un Windows real, el despliegue en producción).</td></tr>
+  </table>
+</main>
+<footer>MIT · <a href="https://github.com/natillaw/jarvis-app">natillaw/jarvis-app</a></footer>
+</body>
+</html>

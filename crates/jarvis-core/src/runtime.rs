@@ -11,9 +11,23 @@ use crate::metrics::Metrics;
 use crate::platform::Platform;
 use crate::skills::{self, briefing, dictation::DictationState, Integrations, Profile, Skill, SkillContext};
 use crate::timers::TimerService;
-use chrono::{Local, NaiveDate, Timelike};
+use chrono::{Local, NaiveDate};
 use std::sync::Arc;
 use tokio::sync::broadcast;
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct BriefingState {
+    last: Option<NaiveDate>,
+}
+
+/// Cuánto después de la hora programada todavía tiene sentido mandar «buenos días».
+pub const BRIEFING_GRACE_HOURS: i64 = 5;
+
+/// ¿Toca enviar el resumen? Una vez al día, a partir de `at` y hasta `BRIEFING_GRACE_HOURS` después (por si el servidor dormía).
+pub fn briefing_due(now: chrono::NaiveDateTime, at: chrono::NaiveTime, last: Option<NaiveDate>) -> bool {
+    let due = now.date().and_time(at);
+    last != Some(now.date()) && now >= due && now - due <= chrono::Duration::hours(BRIEFING_GRACE_HOURS)
+}
 
 pub struct Runtime {
     pub agent: Arc<Agent>,
@@ -86,14 +100,19 @@ impl Runtime {
             let ctx = self.ctx.clone();
             let google = self.integrations.google.clone();
             let events = self.events.clone();
+            // La fecha del último resumen se guarda en disco: tras un reinicio o al despertar de un hosting que duerme
+            // (Render gratis) no se repite el de hoy, y si se perdió la hora exacta se envía tarde en vez de saltarse el día.
+            let sent = crate::store::JsonStore::<BriefingState>::open(self.config.data_dir.join("briefing.json")).ok();
             handles.push(tokio::spawn(async move {
-                let mut last: Option<NaiveDate> = None;
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
                 loop {
                     tick.tick().await;
                     let now = Local::now();
-                    if (now.hour(), now.minute()) == (at.hour(), at.minute()) && last != Some(now.date_naive()) {
-                        last = Some(now.date_naive());
+                    let last = sent.as_ref().and_then(|s| s.read(|b| b.last));
+                    if briefing_due(now.naive_local(), at, last) {
+                        if let Some(s) = &sent {
+                            let _ = s.update(|b| b.last = Some(now.date_naive()));
+                        }
                         let text = briefing::build_briefing(&ctx, google.as_deref(), Lang::Es).await;
                         let _ = events.send(Event::Briefing { text });
                     }
@@ -108,6 +127,7 @@ impl Runtime {
 mod tests {
     use super::*;
     use crate::testing::FakePlatform;
+    use chrono::Timelike;
 
     #[tokio::test]
     async fn builds_a_working_runtime_from_a_minimal_config() {
@@ -137,6 +157,20 @@ mod tests {
         }
         // «abre Chrome» no tiene habilidad en el cloud: no se ejecuta nada local
         assert!(rt.agent.registry().get("open_app").is_none());
+    }
+
+    #[test]
+    fn briefing_catches_up_after_sleeping_but_never_twice_or_too_late() {
+        use chrono::{NaiveDate, NaiveTime};
+        let day = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let at = NaiveTime::from_hms_opt(7, 30, 0).unwrap();
+        let t = |h, m| day.and_hms_opt(h, m, 0).unwrap();
+        assert!(!briefing_due(t(7, 29), at, None), "aún no es la hora");
+        assert!(briefing_due(t(7, 30), at, None));
+        assert!(briefing_due(t(9, 10), at, None), "el servidor despertó tarde: se envía igualmente");
+        assert!(!briefing_due(t(12, 31), at, None), "pasaron más de 5 h: ya no tiene sentido");
+        assert!(!briefing_due(t(9, 10), at, Some(day)), "ya se envió hoy");
+        assert!(briefing_due(t(7, 31), at, day.pred_opt()), "el de ayer no cuenta");
     }
 
     #[tokio::test]

@@ -108,7 +108,8 @@ async function loadTasks() {
       const when = t.remind_at ? new Date(t.remind_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '';
       const done = el('button', { textContent: '✓', title: 'Hecha' });
       done.addEventListener('click', async () => { await api('/api/tasks/' + t.id + '/done', { method: 'POST', body: '{}' }); loadTasks(); });
-      ul.append(el('li', {}, el('span', {}, t.text, when ? el('small', { textContent: '⏰ ' + when }) : ''), done));
+      const habit = t.repeat ? ' · 🔁 ' + (t.repeat === 'daily' ? 'diario' : 'semanal') + (t.completions ? ' · racha ' + t.completions : '') : '';
+      ul.append(el('li', {}, el('span', {}, t.text, when || habit ? el('small', { textContent: (when ? '⏰ ' + when : '') + habit }) : ''), done));
     }
   } catch (e) { ul.append(el('li', { className: 'err', textContent: e.message })); }
 }
@@ -159,6 +160,15 @@ $('google-btn').addEventListener('click', async () => {
   try { location.href = (await api('/api/google/url')).url; } catch (e) { bubble(e.message, 'err'); }
 });
 $('logout').addEventListener('click', logout);
+$('export').addEventListener('click', async () => {
+  try {
+    const r = await fetch('/api/export', { headers: { Authorization: 'Bearer ' + token } });
+    if (!r.ok) throw new Error('Error ' + r.status);
+    const a = el('a', { href: URL.createObjectURL(await r.blob()), download: 'jarvis-export.json' });
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e) { bubble(e.message, 'err'); }
+});
 try { $('speak').checked = localStorage.getItem('jarvis.speak') === '1'; } catch (_) {}
 $('speak').addEventListener('change', () => { try { localStorage.setItem('jarvis.speak', $('speak').checked ? '1' : '0'); } catch (_) {} });
 
@@ -173,9 +183,20 @@ for (const b of document.querySelectorAll('nav button')) {
 }
 
 // ── Inicio de sesión ──
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function enter() {
   try {
-    await api('/api/status');
+    // Hostings gratuitos (Render) duermen el servidor: al abrir la app se despierta solo y tarda hasta ~1 min.
+    for (let i = 0; ; i++) {
+      try { await api('/api/status'); break; } catch (e) {
+        const waking = e instanceof TypeError || /^Error 50[234]$/.test(e.message);
+        if (!waking || i >= 25) throw e;
+        $('login-error').textContent = 'Despertando el servidor… (puede tardar hasta un minuto)';
+        $('login').hidden = false; $('app').hidden = true;
+        await sleep(4000);
+      }
+    }
+    $('login-error').textContent = '';
     show(true);
     loadStatus();
     if (!log.children.length) bubble('Hola, soy JARVIS. Escribe o pulsa 🎙 para hablarme.');

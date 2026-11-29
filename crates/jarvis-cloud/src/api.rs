@@ -20,6 +20,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/command", post(command))
         .route("/api/status", get(status))
+        .route("/api/export", get(export))
         .route("/api/tasks", get(tasks))
         .route("/api/tasks/{id}/done", post(task_done))
         .route("/api/jobs", get(jobs))
@@ -61,6 +62,19 @@ async fn status(State(s): Shared) -> Json<Value> {
         "briefing_time": rt.config.briefing_time.map(|t| t.format("%H:%M").to_string()),
         "skills": rt.agent.registry().names(),
     }))
+}
+
+/// Todos tus datos del servidor en un JSON (copia de seguridad y portabilidad). No incluye tokens de Google/Spotify.
+async fn export(State(s): Shared) -> Response {
+    let Some(rt) = &s.runtime else { return no_runtime() };
+    let body = json!({
+        "exported_at": chrono::Utc::now(),
+        "tasks": rt.ctx.tasks.list(true),
+        "applications": rt.ctx.jobs.list(None),
+        "timers": rt.ctx.timers.list(),
+        "memory": rt.ctx.memory.list(None, 10_000),
+    });
+    ([("content-disposition", "attachment; filename=\"jarvis-export.json\"")], Json(body)).into_response()
 }
 
 async fn tasks(State(s): Shared) -> Response {

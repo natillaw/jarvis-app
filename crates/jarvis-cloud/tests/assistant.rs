@@ -229,6 +229,22 @@ async fn pc_commands_are_relayed_when_the_pc_is_on_and_explained_when_it_is_off(
 }
 
 #[tokio::test]
+async fn export_downloads_everything_except_secrets() {
+    let s = start(None).await;
+    s.rt.ctx.tasks.add("llamar al banco", None).unwrap();
+    s.rt.ctx.jobs.add("Acme", "Dev", jarvis_core::board::JobStatus::Applied, None, "").unwrap();
+    s.rt.ctx.memory.add(jarvis_core::memory::Kind::Note, None, "nota importante").unwrap();
+    assert_eq!(s.http.get(s.url("/api/export")).send().await.unwrap().status(), 401);
+    let r = s.get("/api/export").send().await.unwrap();
+    assert!(r.headers()["content-disposition"].to_str().unwrap().contains("jarvis-export.json"));
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["tasks"][0]["text"], "llamar al banco");
+    assert_eq!(v["applications"][0]["company"], "Acme");
+    assert_eq!(v["memory"][0]["text"], "nota importante");
+    assert!(!v.to_string().contains("refresh_token"));
+}
+
+#[tokio::test]
 async fn google_login_url_is_only_offered_when_configured() {
     let s = start(None).await;
     assert_eq!(s.get("/api/google/url").send().await.unwrap().status(), 404);

@@ -42,12 +42,18 @@ fly deploy
 
 Guarda el `AUTH_TOKEN` en tu gestor de contraseñas al generarlo (es la clave de la app). Comprueba: `curl https://TU-APP.fly.dev/health`.
 
-## 3. Render (gratis, con trucos)
+## 3. Render gratis (0 USD, todo desde el navegador del móvil)
 
-1. Crea una base en [Neon](https://neon.tech) o [Supabase](https://supabase.com) y copia su `DATABASE_URL`.
-2. En Render: *New → Blueprint* sobre este repositorio (usa `render.yaml`). Rellena `GROQ_API_KEY`, `DATABASE_URL`, `NTFY_TOPIC`…
-3. Para que no se duerma, crea un monitor en [UptimeRobot](https://uptimerobot.com) (gratis) que pida `https://TU-SERVICIO.onrender.com/health` cada 5 minutos.
-4. Un despliegue o reinicio ocurre de vez en cuando: el estado se restaura desde la base (pérdida máxima: 20 s).
+**Qué cambia si se duerme:** al abrir la app, el servidor despierta solo (la app muestra «Despertando el servidor…» y reintenta, ~1 min).
+Lo que hace por su cuenta se protege así: el resumen matutino, si el servidor despierta tarde, se envía igualmente (hasta 5 h
+después de la hora, una vez al día; se recuerda en disco/Postgres para no repetirlo), y un recordatorio vencido llega al despertar
+marcado como «perdido». Para que casi nunca duerma, usa el ping gratuito del paso 4.
+
+1. Crea una base gratuita en [Neon](https://neon.tech) (o Supabase) y copia su cadena `DATABASE_URL`. **No uses el Postgres gratis de Render**: caduca a los 30 días.
+2. Pulsa el botón **Deploy to Render** del README (usa `render.yaml`; el repositorio debe tener ese archivo en su rama principal). Rellena `GROQ_API_KEY`, `DATABASE_URL` y `NTFY_TOPIC`. `AUTH_TOKEN` y `JARVIS_SECRET_KEY` se generan solos: cópialos del panel de Render (Environment).
+3. Cuando termine el primer despliegue, abre `https://TU-SERVICIO.onrender.com/app` y pega el `AUTH_TOKEN`.
+4. **Mantenerlo despierto:** en [UptimeRobot](https://uptimerobot.com) crea un monitor HTTP gratis sobre `https://TU-SERVICIO.onrender.com/health` cada 5 minutos. Las 750 horas gratuitas de Render al mes alcanzan para un servicio encendido todo el mes.
+5. Un reinicio o despliegue puede ocurrir en cualquier momento: el estado se restaura desde la base (pérdida máxima: 20 s).
 
 ## 4. Avisos en el teléfono (ntfy)
 
