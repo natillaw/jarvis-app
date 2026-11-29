@@ -20,13 +20,25 @@ impl CloudConfig {
         if auth_token.len() < MIN_TOKEN_LEN || auth_token.contains("cambia-esto") {
             return Err(format!("AUTH_TOKEN debe tener al menos {MIN_TOKEN_LEN} caracteres y no ser el valor de ejemplo"));
         }
+        let core = CoreConfig::from_lookup(get.clone())?;
+        // En un servidor los tokens de Google/Spotify se guardan en disco (y en la base): siempre cifrados.
+        if (core.google.is_some() || core.spotify.is_some()) && core.secret_key.is_none() {
+            return Err("JARVIS_SECRET_KEY es obligatoria si configuras Google o Spotify en el servidor (openssl rand -hex 32)".into());
+        }
+        // El redirect por defecto (127.0.0.1) solo sirve en el PC; en el servidor debe ser la URL pública.
+        if g("GOOGLE_REDIRECT_URI").is_none() && core.google.is_some() {
+            return Err("GOOGLE_REDIRECT_URI es obligatoria en el servidor: https://TU-SERVICIO/google/callback".into());
+        }
+        if g("SPOTIFY_REDIRECT_URI").is_none() && core.spotify.is_some() {
+            return Err("SPOTIFY_REDIRECT_URI es obligatoria en el servidor: https://TU-SERVICIO/spotify/callback".into());
+        }
         Ok(Self {
             port: g("PORT").map(|p| p.parse().map_err(|_| "PORT no es un número válido".to_string())).transpose()?.unwrap_or(3000),
             auth_token,
             user_id: g("JARVIS_USER_ID").unwrap_or_else(|| "default".into()),
             database_url: g("DATABASE_URL"),
             database_ssl: g("DATABASE_SSL").as_deref() != Some("false"),
-            core: CoreConfig::from_lookup(get)?,
+            core,
         })
     }
 
@@ -51,6 +63,21 @@ mod tests {
         assert!(cfg(&[("AUTH_TOKEN", "corto")]).unwrap_err().contains("al menos 24"));
         assert!(cfg(&[("AUTH_TOKEN", "cambia-esto-por-un-token-largo-1234")]).is_err());
         assert!(cfg(&[("AUTH_TOKEN", &"a".repeat(24))]).is_ok());
+    }
+
+    #[test]
+    fn server_secrets_need_a_key_and_a_public_redirect() {
+        let base = [("AUTH_TOKEN", "a".repeat(32)), ("GOOGLE_CLIENT_ID", "id".into()), ("GOOGLE_CLIENT_SECRET", "s".into())];
+        let with = |extra: &[(&str, &str)]| {
+            let mut v: Vec<(&str, String)> = base.to_vec();
+            v.extend(extra.iter().map(|(k, x)| (*k, x.to_string())));
+            let pairs: Vec<(&str, &str)> = v.iter().map(|(k, x)| (*k, x.as_str())).collect();
+            cfg(&pairs)
+        };
+        assert!(with(&[("GOOGLE_REDIRECT_URI", "https://j.example.com/google/callback")]).unwrap_err().contains("JARVIS_SECRET_KEY"));
+        let key = "k".repeat(40);
+        assert!(with(&[("JARVIS_SECRET_KEY", &key)]).unwrap_err().contains("GOOGLE_REDIRECT_URI"));
+        assert!(with(&[("JARVIS_SECRET_KEY", &key), ("GOOGLE_REDIRECT_URI", "https://j.example.com/google/callback")]).is_ok());
     }
 
     #[test]

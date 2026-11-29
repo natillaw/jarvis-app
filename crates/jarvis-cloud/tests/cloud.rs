@@ -305,7 +305,7 @@ async fn a_slow_agent_times_out_instead_of_hanging() {
     let _agent = ws_login(&c, "agent").await; // conecta pero nunca responde
     let err = c.state.send_to_agent("hola", Duration::from_millis(200)).await.unwrap_err();
     assert!(err.contains("no respondió a tiempo"));
-    assert!(c.state.pending.lock().unwrap().is_empty(), "no quedan comandos pendientes colgados");
+    assert!(c.state.relay.pending.lock().unwrap().is_empty(), "no quedan comandos pendientes colgados");
 }
 
 async fn pg() -> Option<PgStore> {

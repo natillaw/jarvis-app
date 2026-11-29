@@ -1,0 +1,240 @@
+//! El asistente completo dentro del servidor: API de la app, PWA, relé hacia el PC y notificaciones push.
+
+use futures_util::{SinkExt, StreamExt};
+use jarvis_cloud::app::{router, AppState};
+use jarvis_cloud::chat::Chat;
+use jarvis_cloud::relay::{PcRelay, Relay};
+use jarvis_cloud::store::MemStore;
+use jarvis_core::config::Config;
+use jarvis_core::llm::FallbackLlm;
+use jarvis_core::runtime::Runtime;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const TOKEN: &str = "token-de-pruebas-de-32-caracteres-ok";
+
+struct Srv {
+    addr: SocketAddr,
+    rt: Arc<Runtime>,
+    http: reqwest::Client,
+    _dir: tempfile::TempDir,
+}
+
+impl Srv {
+    fn url(&self, p: &str) -> String {
+        format!("http://{}{p}", self.addr)
+    }
+    fn get(&self, p: &str) -> reqwest::RequestBuilder {
+        self.http.get(self.url(p)).bearer_auth(TOKEN)
+    }
+    fn post(&self, p: &str) -> reqwest::RequestBuilder {
+        self.http.post(self.url(p)).bearer_auth(TOKEN)
+    }
+    async fn say(&self, text: &str) -> Value {
+        self.post("/api/command").json(&json!({"text": text})).send().await.unwrap().json().await.unwrap()
+    }
+}
+
+/// `llm`: URL de un Groq simulado (o `None` para dejar el LLM sin configurar).
+async fn start(llm: Option<&str>) -> Srv {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let llm = llm.map(str::to_string);
+    let cfg = Config::from_lookup(move |k| match k {
+        "JARVIS_DATA_DIR" => Some(data.to_string_lossy().into_owned()),
+        "GROQ_API_KEY" => llm.as_ref().map(|_| "k".into()),
+        "GROQ_BASE_URL" => llm.clone(),
+        _ => None,
+    })
+    .unwrap();
+    let relay = Relay::default();
+    let rt = Arc::new(Runtime::new_cloud(cfg, vec![Arc::new(PcRelay(relay.clone()))]).unwrap());
+    let chat = Chat::new(Arc::new(FallbackLlm::new(vec![])), Arc::new(MemStore::default()));
+    let state = AppState::with_runtime(chat, TOKEN.into(), "default".into(), relay, Some(rt.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Srv { addr, rt, http: reqwest::Client::new(), _dir: dir }
+}
+
+fn completion(content: &str, tool: Option<(&str, Value)>) -> Value {
+    let calls = tool.map(|(n, a)| json!([{"id": "c1", "type": "function", "function": {"name": n, "arguments": a.to_string()}}]));
+    json!({"choices": [{"message": {"content": content, "tool_calls": calls}}]})
+}
+
+#[tokio::test]
+async fn the_phone_app_is_public_strictly_sandboxed_and_the_api_is_not() {
+    let s = start(None).await;
+    for (path, mime) in [
+        ("/app", "text/html"),
+        ("/app.js", "text/javascript"),
+        ("/app.css", "text/css"),
+        ("/sw.js", "text/javascript"),
+        ("/manifest.webmanifest", "application/manifest+json"),
+        ("/icon-192.png", "image/png"),
+        ("/icon-512.png", "image/png"),
+    ] {
+        let r = s.http.get(s.url(path)).send().await.unwrap();
+        assert_eq!(r.status(), 200, "{path}");
+        assert!(r.headers()["content-type"].to_str().unwrap().starts_with(mime), "{path}");
+        let csp = r.headers()["content-security-policy"].to_str().unwrap().to_string();
+        assert!(csp.contains("default-src 'none'") && csp.contains("script-src 'self'") && !csp.contains("unsafe-inline"), "{path}: {csp}");
+    }
+    let html = s.http.get(s.url("/app")).send().await.unwrap().text().await.unwrap();
+    assert!(!html.contains("onclick") && !html.contains("<script>"), "la página no lleva scripts en línea");
+    let js = s.http.get(s.url("/app.js")).send().await.unwrap().text().await.unwrap();
+    assert!(!js.contains("innerHTML"), "el contenido dinámico se inserta con textContent");
+    // el manifest es JSON válido y apunta a la propia app
+    let m: Value = s.http.get(s.url("/manifest.webmanifest")).send().await.unwrap().json().await.unwrap();
+    assert_eq!((m["start_url"].as_str(), m["display"].as_str()), (Some("/app"), Some("standalone")));
+
+    for (m, p) in [
+        ("POST", "/api/command"),
+        ("GET", "/api/status"),
+        ("GET", "/api/tasks"),
+        ("GET", "/api/jobs"),
+        ("POST", "/api/tasks/1/done"),
+        ("POST", "/api/jobs/1/status"),
+        ("GET", "/api/google/url"),
+    ] {
+        let r = s.http.request(m.parse().unwrap(), s.url(p)).json(&json!({"text": "hola"})).send().await.unwrap();
+        assert_eq!(r.status(), 401, "{m} {p} debe exigir el token");
+    }
+}
+
+#[tokio::test]
+async fn simple_commands_run_on_the_server_without_an_llm_and_survive_in_the_data_files() {
+    let s = start(None).await;
+    let r = s.say("pon un temporizador de 5 minutos").await;
+    assert_eq!(r["source"], "fast");
+    assert!(r["text"].as_str().unwrap().contains("temporizador"), "{r}");
+    assert_eq!(s.rt.ctx.timers.list().len(), 1);
+    assert!(s.rt.ctx.config.data_dir.join("timers.json").exists(), "queda en disco (y de ahí a PostgreSQL)");
+    let r = s.say("¿qué hora es?").await;
+    assert!(r["text"].as_str().unwrap().starts_with("Son las "), "{r}");
+    // vacío / demasiado largo
+    assert_eq!(s.post("/api/command").json(&json!({"text": "  "})).send().await.unwrap().status(), 400);
+    assert_eq!(s.post("/api/command").json(&json!({"text": "x".repeat(1001)})).send().await.unwrap().status(), 400);
+}
+
+#[tokio::test]
+async fn pc_only_commands_never_run_on_the_server() {
+    let s = start(None).await;
+    let st: Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+    let skills: Vec<&str> = st["skills"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(skills.contains(&"pc") && skills.contains(&"tasks") && skills.contains(&"jobs"));
+    assert!(!skills.iter().any(|n| ["open_app", "volume", "power", "clipboard", "find_files"].contains(n)), "{skills:?}");
+    // la ruta rápida reconoce «abre chrome», pero aquí no existe esa habilidad: no se ejecuta nada local
+    let r = s.say("abre chrome").await;
+    assert_ne!(r["source"], "fast", "{r}");
+    assert!(r["actions"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_llm_can_capture_tasks_and_track_job_applications_from_the_phone() {
+    let groq = MockServer::start().await;
+    let replies = [
+        completion("", Some(("tasks", json!({"action": "add", "text": "enviar el CV a Acme", "seconds": 3600})))),
+        completion("Anotado, te aviso en una hora.", None),
+        completion("", Some(("jobs", json!({"action": "add", "company": "Acme", "role": "Backend"})))),
+        completion("Registrada.", None),
+    ];
+    for (i, body) in replies.iter().enumerate() {
+        let m = Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(body));
+        if i + 1 < replies.len() {
+            m.up_to_n_times(1).mount(&groq).await;
+        } else {
+            m.mount(&groq).await;
+        }
+    }
+    let s = start(Some(&groq.uri())).await;
+
+    let r = s.say("apunta que tengo que enviar el CV a Acme y avísame en una hora").await;
+    assert_eq!(r["text"], "Anotado, te aviso en una hora.");
+    assert_eq!(r["actions"][0]["skill"], "tasks");
+    let tasks: Value = s.get("/api/tasks").send().await.unwrap().json().await.unwrap();
+    assert_eq!(tasks["tasks"][0]["text"], "enviar el CV a Acme");
+    assert_eq!(s.rt.ctx.timers.list().len(), 1, "el recordatorio quedó programado en el servidor");
+
+    s.say("registra una postulación en Acme como Backend").await;
+    let jobs: Value = s.get("/api/jobs").send().await.unwrap().json().await.unwrap();
+    assert_eq!(jobs["applications"][0]["company"], "Acme");
+    assert_eq!(jobs["counts"]["applied"], 1);
+
+    // el tablero de la app cambia el estado
+    let id = jobs["applications"][0]["id"].as_u64().unwrap();
+    let u: Value = s.post(&format!("/api/jobs/{id}/status")).json(&json!({"status": "interview"})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(u["status"], "interview");
+    assert_eq!(s.post(&format!("/api/jobs/{id}/status")).json(&json!({"status": "quizás"})).send().await.unwrap().status(), 400);
+    assert_eq!(s.post("/api/jobs/999/status").json(&json!({"status": "offer"})).send().await.unwrap().status(), 404);
+
+    let tid = tasks["tasks"][0]["id"].as_u64().unwrap();
+    assert_eq!(s.post(&format!("/api/tasks/{tid}/done")).send().await.unwrap().status(), 200);
+    assert!(s.get("/api/tasks").send().await.unwrap().json::<Value>().await.unwrap()["tasks"].as_array().unwrap().is_empty());
+    assert_eq!(s.post("/api/tasks/999/done").send().await.unwrap().status(), 404);
+}
+
+#[tokio::test]
+async fn pc_commands_are_relayed_when_the_pc_is_on_and_explained_when_it_is_off() {
+    let groq = MockServer::start().await;
+    let calls = [
+        completion("", Some(("pc", json!({"command": "abre Chrome"})))),
+        completion("Ya abrí Chrome.", None),
+        completion("", Some(("pc", json!({"command": "abre Chrome"})))),
+        completion("Tu PC está apagado.", None),
+    ];
+    for body in &calls {
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(body)).up_to_n_times(1).mount(&groq).await;
+    }
+    let s = start(Some(&groq.uri())).await;
+
+    // PC conectado
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/", s.addr)).await.unwrap();
+    ws.send(Message::text(json!({"type": "auth", "token": TOKEN, "role": "agent"}).to_string())).await.unwrap();
+    let _ = ws.next().await; // auth_ok
+    let pc = tokio::spawn(async move {
+        loop {
+            if let Some(Ok(Message::Text(t))) = ws.next().await {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["type"] == "run_command" {
+                    assert_eq!(v["text"], "abre Chrome");
+                    ws.send(Message::text(json!({"type": "command_result", "id": v["id"], "result": {"text": "Abriendo Chrome."}}).to_string())).await.unwrap();
+                    return ws;
+                }
+            }
+        }
+    });
+    let r = tokio::time::timeout(Duration::from_secs(15), s.say("abre Chrome en mi PC")).await.unwrap();
+    assert_eq!(r["text"], "Ya abrí Chrome.");
+    assert_eq!(r["actions"][0]["skill"], "pc");
+    assert_eq!(r["actions"][0]["text"], "Abriendo Chrome.");
+
+    // PC apagado: respuesta clara, sin error ni cuelgue
+    drop(pc.await.unwrap());
+    for _ in 0..50 {
+        if s.get("/api/status").send().await.unwrap().json::<Value>().await.unwrap()["pc_online"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let r = s.say("abre Chrome en mi PC").await;
+    assert_eq!(r["actions"][0]["ok"], true);
+    assert!(r["actions"][0]["text"].as_str().unwrap().contains("apagado o desconectado"), "{r}");
+}
+
+#[tokio::test]
+async fn google_login_url_is_only_offered_when_configured() {
+    let s = start(None).await;
+    assert_eq!(s.get("/api/google/url").send().await.unwrap().status(), 404);
+    let st: Value = s.get("/api/status").send().await.unwrap().json().await.unwrap();
+    assert!(st["google"].is_null() && st["push"] == false);
+    // el callback sin sesión en curso no revela nada ni rompe
+    let page = s.http.get(s.url("/google/callback?code=x&state=y")).send().await.unwrap().text().await.unwrap();
+    assert!(page.contains("No se pudo conectar Google"), "{page}");
+}

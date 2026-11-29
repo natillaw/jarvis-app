@@ -14,8 +14,10 @@ chrono = { version = "0.4.45", features = ["serde"] }
 dotenvy = "0.15.7"
 futures-util = "0.3.34"
 jarvis-core = { version = "2.0.0", path = "../jarvis-core" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.11"
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "chrono"] }
 subtle = "2.6.1"
 thiserror = "2.0.21"
@@ -27,7 +29,6 @@ uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 tempfile = "3.27.0"
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 tower = { version = "0.5.3", features = ["util"] }

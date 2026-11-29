@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::SpotifyConfig;
-use crate::store::JsonStore;
+use crate::store::{JsonStore, SecretKey};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -28,14 +28,30 @@ const SCOPES: &str = "user-modify-playback-state user-read-playback-state user-r
 
 impl SpotifyClient {
     pub fn new(cfg: SpotifyConfig, http: reqwest::Client, data_dir: &std::path::Path) -> std::io::Result<Self> {
-        Self::with_urls(cfg, http, data_dir, "https://api.spotify.com/v1", "https://accounts.spotify.com")
+        Self::new_sealed(cfg, http, data_dir, None)
+    }
+
+    /// Con `key`, los tokens se guardan cifrados (AES-256-GCM) en el disco.
+    pub fn new_sealed(cfg: SpotifyConfig, http: reqwest::Client, data_dir: &std::path::Path, key: Option<&SecretKey>) -> std::io::Result<Self> {
+        Self::with_urls_sealed(cfg, http, data_dir, "https://api.spotify.com/v1", "https://accounts.spotify.com", key)
     }
 
     pub fn with_urls(cfg: SpotifyConfig, http: reqwest::Client, data_dir: &std::path::Path, api_url: &str, accounts_url: &str) -> std::io::Result<Self> {
+        Self::with_urls_sealed(cfg, http, data_dir, api_url, accounts_url, None)
+    }
+
+    fn with_urls_sealed(
+        cfg: SpotifyConfig,
+        http: reqwest::Client,
+        data_dir: &std::path::Path,
+        api_url: &str,
+        accounts_url: &str,
+        key: Option<&SecretKey>,
+    ) -> std::io::Result<Self> {
         Ok(Self {
             cfg,
             http,
-            tokens: JsonStore::open(data_dir.join("spotify.json"))?,
+            tokens: JsonStore::open_sealed(data_dir.join("spotify.json"), key)?,
             api_url: api_url.trim_end_matches('/').into(),
             accounts_url: accounts_url.trim_end_matches('/').into(),
             pending_state: Mutex::new(None),

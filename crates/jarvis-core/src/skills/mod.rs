@@ -1,6 +1,7 @@
 //! Habilidades que el asistente puede ejecutar. Cada una declara su esquema JSON (para el tool-calling del LLM)
 //! y su nivel de riesgo; las de riesgo `Confirm` nunca se ejecutan sin que el usuario las confirme.
 
+use crate::board::{JobBoard, TaskBoard};
 use crate::config::Config;
 use crate::error::SkillError;
 use crate::lang::Lang;
@@ -21,11 +22,13 @@ pub mod dictation;
 pub mod files;
 pub mod google;
 pub mod home_assistant;
+pub mod jobs;
 pub mod memory_skill;
 pub mod plugins;
 pub mod spotify;
 pub mod steam;
 pub mod system;
+pub mod tasks;
 pub mod time;
 pub mod timer;
 pub mod vision;
@@ -92,6 +95,16 @@ pub struct SkillContext {
     /// Modelo con visión (para mirar la pantalla), si hay alguno configurado.
     pub vision: Option<Arc<dyn LlmProvider>>,
     pub dictation: Arc<dictation::DictationState>,
+    pub tasks: Arc<TaskBoard>,
+    pub jobs: Arc<JobBoard>,
+}
+
+/// Dónde corre el asistente: en el PC (todas las habilidades) o en un servidor sin pantalla ni teclado,
+/// donde solo tienen sentido las que no dependen del equipo (agenda, correo, clima, notas, temporizadores...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Desktop,
+    Cloud,
 }
 
 #[derive(Default, Clone)]
@@ -142,11 +155,11 @@ pub struct Integrations {
 impl Integrations {
     pub fn from_config(config: &Config, http: &reqwest::Client) -> std::io::Result<Self> {
         let spotify = match &config.spotify {
-            Some(cfg) => Some(Arc::new(spotify::SpotifyClient::new(cfg.clone(), http.clone(), &config.data_dir)?)),
+            Some(cfg) => Some(Arc::new(spotify::SpotifyClient::new_sealed(cfg.clone(), http.clone(), &config.data_dir, config.secret_key.as_ref())?)),
             None => None,
         };
         let google = match &config.google {
-            Some(cfg) => Some(Arc::new(google::GoogleClient::new(cfg.clone(), http.clone(), &config.data_dir)?)),
+            Some(cfg) => Some(Arc::new(google::GoogleClient::new_sealed(cfg.clone(), http.clone(), &config.data_dir, config.secret_key.as_ref())?)),
             None => None,
         };
         Ok(Self { spotify, google })
@@ -157,30 +170,40 @@ impl Integrations {
 /// si está configurado, para que el LLM no las ofrezca cuando no pueden funcionar. Devuelve también los
 /// avisos de plugins inválidos.
 pub fn default_registry(ctx: &Arc<SkillContext>, integrations: &Integrations) -> (Registry, Vec<String>) {
+    registry_for(ctx, integrations, Profile::Desktop, vec![])
+}
+
+/// Como `default_registry`, para un perfil concreto y con habilidades extra (p. ej. el relé hacia el PC en el cloud).
+pub fn registry_for(ctx: &Arc<SkillContext>, integrations: &Integrations, profile: Profile, extra: Vec<Arc<dyn Skill>>) -> (Registry, Vec<String>) {
+    let desktop = profile == Profile::Desktop;
     let mut r = Registry::new();
     r.register(Arc::new(time::GetTime));
     r.register(Arc::new(timer::TimerSkill(ctx.clone())));
-    r.register(Arc::new(apps::OpenApp::new(ctx.clone())));
     r.register(Arc::new(web::WebSearch(ctx.clone())));
-    r.register(Arc::new(system::Volume(ctx.clone())));
-    r.register(Arc::new(system::Power(ctx.clone())));
-    r.register(Arc::new(system::SystemStats));
-    r.register(Arc::new(clipboard::ClipboardSkill(ctx.clone())));
-    r.register(Arc::new(files::FindFiles(ctx.clone())));
+    r.register(Arc::new(tasks::TasksSkill(ctx.clone())));
+    r.register(Arc::new(jobs::JobsSkill { ctx: ctx.clone(), google: integrations.google.clone() }));
+    if desktop {
+        r.register(Arc::new(apps::OpenApp::new(ctx.clone())));
+        r.register(Arc::new(system::Volume(ctx.clone())));
+        r.register(Arc::new(system::Power(ctx.clone())));
+        r.register(Arc::new(system::SystemStats));
+        r.register(Arc::new(clipboard::ClipboardSkill(ctx.clone())));
+        r.register(Arc::new(files::FindFiles(ctx.clone())));
+        r.register(Arc::new(steam::SteamPick(ctx.clone())));
+        r.register(Arc::new(dictation::DictationSkill(ctx.clone())));
+    }
     r.register(Arc::new(memory_skill::Remember(ctx.clone())));
     r.register(Arc::new(memory_skill::Recall(ctx.clone())));
     r.register(Arc::new(memory_skill::Forget(ctx.clone())));
     r.register(Arc::new(weather::Weather(ctx.clone())));
     r.register(Arc::new(briefing::Briefing { ctx: ctx.clone(), google: integrations.google.clone() }));
-    r.register(Arc::new(steam::SteamPick(ctx.clone())));
-    r.register(Arc::new(dictation::DictationSkill(ctx.clone())));
-    if !ctx.config.dev_roots.is_empty() {
+    if desktop && !ctx.config.dev_roots.is_empty() {
         r.register(Arc::new(code::RepoContext(ctx.clone())));
     }
-    if ctx.config.home_assistant.is_some() {
+    if desktop && ctx.config.home_assistant.is_some() {
         r.register(Arc::new(home_assistant::HomeAssistant(ctx.clone())));
     }
-    if ctx.vision.is_some() {
+    if desktop && ctx.vision.is_some() {
         r.register(Arc::new(vision::LookAtScreen(ctx.clone())));
     }
     if let Some(s) = &integrations.spotify {
@@ -189,6 +212,13 @@ pub fn default_registry(ctx: &Arc<SkillContext>, integrations: &Integrations) ->
     if let Some(g) = &integrations.google {
         r.register(Arc::new(google::CalendarSkill(g.clone())));
         r.register(Arc::new(google::EmailSkill(g.clone())));
+    }
+    for skill in extra {
+        r.register(skill);
+    }
+    if !desktop {
+        // Los plugins ejecutan programas locales: solo en el PC.
+        return (r, vec![]);
     }
     let reserved = r.names();
     let (found, warnings) = plugins::discover(&ctx.config.plugins_dir, &reserved);

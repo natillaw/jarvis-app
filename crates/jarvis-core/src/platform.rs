@@ -66,6 +66,19 @@ impl Platform {
     }
 }
 
+impl Platform {
+    /// Servidor sin pantalla, teclado, portapapeles ni apps que abrir: todo devuelve «no disponible».
+    pub fn headless() -> Self {
+        Self {
+            launcher: Arc::new(Unsupported("abrir programas")),
+            system: Arc::new(Unsupported("control del sistema")),
+            clipboard: Arc::new(Unsupported("portapapeles")),
+            screen: Arc::new(Unsupported("captura de pantalla")),
+            typer: Arc::new(Unsupported("escritura de teclado")),
+        }
+    }
+}
+
 /// Capacidad no disponible en esta compilación (requiere una feature opcional).
 pub struct Unsupported(pub &'static str);
 
@@ -192,5 +205,30 @@ impl Clipboard for OsClipboard {
     }
     fn write(&self, text: &str) -> Result<(), String> {
         arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_string())).map_err(|e| e.to_string())
+    }
+}
+
+impl Launcher for Unsupported {
+    fn open_app(&self, _: &str, _: &[String]) -> Result<(), String> {
+        Err(format!("{} no está disponible en un servidor", self.0))
+    }
+    fn open_url(&self, _: &str) -> Result<(), String> {
+        Err(format!("{} no está disponible en un servidor", self.0))
+    }
+}
+impl SystemControl for Unsupported {
+    fn volume(&self, _: VolumeAction) -> Result<(), String> {
+        Err(format!("{} no está disponible en un servidor", self.0))
+    }
+    fn power(&self, _: PowerAction) -> Result<(), String> {
+        Err(format!("{} no está disponible en un servidor", self.0))
+    }
+}
+impl Clipboard for Unsupported {
+    fn read(&self) -> Result<String, String> {
+        Err(format!("{} no está disponible en un servidor", self.0))
+    }
+    fn write(&self, _: &str) -> Result<(), String> {
+        Err(format!("{} no está disponible en un servidor", self.0))
     }
 }

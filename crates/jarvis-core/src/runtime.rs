@@ -1,6 +1,7 @@
 //! Ensambla todo: configuración → LLM, plataforma, habilidades, agente y tareas en segundo plano.
 
 use crate::agent::Agent;
+use crate::board::{JobBoard, TaskBoard};
 use crate::config::Config;
 use crate::events::Event;
 use crate::lang::Lang;
@@ -8,7 +9,7 @@ use crate::llm::{FallbackLlm, Gemini, LlmProvider, OpenAiCompatible};
 use crate::memory::MemoryStore;
 use crate::metrics::Metrics;
 use crate::platform::Platform;
-use crate::skills::{self, briefing, dictation::DictationState, Integrations, SkillContext};
+use crate::skills::{self, briefing, dictation::DictationState, Integrations, Profile, Skill, SkillContext};
 use crate::timers::TimerService;
 use chrono::{Local, NaiveDate, Timelike};
 use std::sync::Arc;
@@ -28,6 +29,15 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(config: Config, platform: Platform) -> Result<Runtime, String> {
+        Self::build(config, platform, Profile::Desktop, vec![])
+    }
+
+    /// Runtime para un servidor: sin habilidades que dependan del PC, más las `extra` (p. ej. el relé hacia el PC).
+    pub fn new_cloud(config: Config, extra: Vec<Arc<dyn Skill>>) -> Result<Runtime, String> {
+        Self::build(config, Platform::headless(), Profile::Cloud, extra)
+    }
+
+    fn build(config: Config, platform: Platform, profile: Profile, extra: Vec<Arc<dyn Skill>>) -> Result<Runtime, String> {
         let config = Arc::new(config);
         std::fs::create_dir_all(&config.data_dir).map_err(|e| format!("no se pudo crear {}: {e}", config.data_dir.display()))?;
         let (events, _) = broadcast::channel(64);
@@ -59,9 +69,11 @@ impl Runtime {
             metrics: metrics.clone(),
             vision,
             dictation: Arc::new(DictationState::default()),
+            tasks: Arc::new(TaskBoard::open(config.data_dir.join("tasks.json")).map_err(|e| e.to_string())?),
+            jobs: Arc::new(JobBoard::open(config.data_dir.join("jobs.json")).map_err(|e| e.to_string())?),
         });
         let integrations = Integrations::from_config(&config, &http).map_err(|e| e.to_string())?;
-        let (registry, warnings) = skills::default_registry(&ctx, &integrations);
+        let (registry, warnings) = skills::registry_for(&ctx, &integrations, profile, extra);
         let llm = Arc::new(FallbackLlm::from_config(&config));
         let agent = Arc::new(Agent::new(llm.clone(), registry, ctx.clone()));
         Ok(Runtime { agent, ctx, integrations, events, metrics, config, llm, warnings })
@@ -110,6 +122,21 @@ mod tests {
         let names = rt.agent.registry().names();
         assert!(names.contains(&"weather".to_string()) && !names.contains(&"spotify".to_string()) && !names.contains(&"home_assistant".to_string()));
         assert!(rt.metrics.snapshot().contains_key("skill"));
+    }
+
+    #[tokio::test]
+    async fn the_cloud_profile_offers_only_skills_that_do_not_need_a_pc() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new_cloud(Config::for_tests(dir.path().to_path_buf()), vec![]).unwrap();
+        let names = rt.agent.registry().names();
+        for ok in ["get_time", "timer", "weather", "briefing", "remember", "recall", "tasks", "jobs", "web_search"] {
+            assert!(names.contains(&ok.to_string()), "falta {ok}: {names:?}");
+        }
+        for pc in ["open_app", "volume", "power", "system_stats", "clipboard", "find_files", "dictation", "look_at_screen"] {
+            assert!(!names.iter().any(|n| n == pc), "{pc} no debe estar en el cloud: {names:?}");
+        }
+        // «abre Chrome» no tiene habilidad en el cloud: no se ejecuta nada local
+        assert!(rt.agent.registry().get("open_app").is_none());
     }
 
     #[tokio::test]

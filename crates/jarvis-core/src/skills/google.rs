@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::GoogleConfig;
-use crate::store::JsonStore;
+use crate::store::{JsonStore, SecretKey};
 use base64::Engine;
 use chrono::{DateTime, Duration, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,12 @@ fn b64url(bytes: &[u8]) -> String {
 
 impl GoogleClient {
     pub fn new(cfg: GoogleConfig, http: reqwest::Client, data_dir: &std::path::Path) -> std::io::Result<Self> {
-        Self::with_urls(
+        Self::new_sealed(cfg, http, data_dir, None)
+    }
+
+    /// Con `key`, los tokens se guardan cifrados (AES-256-GCM) en el disco.
+    pub fn new_sealed(cfg: GoogleConfig, http: reqwest::Client, data_dir: &std::path::Path, key: Option<&SecretKey>) -> std::io::Result<Self> {
+        Self::with_urls_sealed(
             cfg,
             http,
             data_dir,
@@ -58,6 +63,7 @@ impl GoogleClient {
             "https://oauth2.googleapis.com/token",
             "https://www.googleapis.com/calendar/v3",
             "https://gmail.googleapis.com/gmail/v1",
+            key,
         )
     }
 
@@ -70,10 +76,24 @@ impl GoogleClient {
         calendar_url: &str,
         gmail_url: &str,
     ) -> std::io::Result<Self> {
+        Self::with_urls_sealed(cfg, http, data_dir, auth_url, token_url, calendar_url, gmail_url, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_urls_sealed(
+        cfg: GoogleConfig,
+        http: reqwest::Client,
+        data_dir: &std::path::Path,
+        auth_url: &str,
+        token_url: &str,
+        calendar_url: &str,
+        gmail_url: &str,
+        key: Option<&SecretKey>,
+    ) -> std::io::Result<Self> {
         Ok(Self {
             cfg,
             http,
-            tokens: JsonStore::open(data_dir.join("google.json"))?,
+            tokens: JsonStore::open_sealed(data_dir.join("google.json"), key)?,
             auth_url: auth_url.into(),
             token_url: token_url.into(),
             calendar_url: calendar_url.trim_end_matches('/').into(),

@@ -1,10 +1,15 @@
 use jarvis_cloud::app::{router, AppState};
 use jarvis_cloud::chat::Chat;
 use jarvis_cloud::config::CloudConfig;
+use jarvis_cloud::persist;
+use jarvis_cloud::relay::{PcRelay, Relay};
 use jarvis_cloud::store::{NullStore, PgStore, Store};
 use jarvis_core::llm::FallbackLlm;
+use jarvis_core::notify::{self, Ntfy};
+use jarvis_core::runtime::Runtime;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -40,7 +45,42 @@ async fn main() {
     if llm.is_empty() {
         tracing::warn!("ningún proveedor de LLM configurado (GROQ_API_KEY / GEMINI_API_KEY)");
     }
-    let state = AppState::new(Chat::new(llm, store), cfg.auth_token.clone(), cfg.user_id.clone());
+    // El estado del asistente (temporizadores, tareas, postulaciones, tokens) vive en archivos; con un disco efímero
+    // se restaura desde PostgreSQL al arrancar y se copia de vuelta mientras cambia.
+    let data_dir = cfg.core.data_dir.clone();
+    if store.enabled() {
+        let n = persist::restore(store.as_ref(), &data_dir, cfg.core.secret_key.as_ref()).await;
+        if n > 0 {
+            tracing::info!("estado restaurado desde PostgreSQL ({n} archivos)");
+        }
+    } else {
+        tracing::warn!("sin PostgreSQL el estado solo vive en {}: se pierde si el disco es efímero", data_dir.display());
+    }
+
+    let relay = Relay::default();
+    let runtime = match Runtime::new_cloud(cfg.core.clone(), vec![Arc::new(PcRelay(relay.clone()))]) {
+        Ok(rt) => Some(Arc::new(rt)),
+        Err(e) => {
+            tracing::error!("no se pudo iniciar el asistente del servidor ({e}); solo funcionarán el chat y el relé");
+            None
+        }
+    };
+    let mut background = vec![];
+    if let Some(rt) = &runtime {
+        background.extend(rt.start_background());
+        if let Some(n) = &cfg.core.ntfy {
+            let ntfy = Arc::new(Ntfy::new(n.clone(), reqwest::Client::new()));
+            background.push(ntfy.clone().spawn_forwarder(&rt.events));
+            background.push(notify::spawn_followup_watcher(rt.ctx.jobs.clone(), ntfy, Duration::from_secs(3600)));
+            tracing::info!("avisos push activados (ntfy)");
+        } else {
+            tracing::warn!("NTFY_TOPIC no configurado: los recordatorios no llegarán al teléfono");
+        }
+        if store.enabled() {
+            background.push(persist::spawn(store.clone(), data_dir.clone(), cfg.core.secret_key.clone(), Duration::from_secs(20)));
+        }
+    }
+    let state = AppState::with_runtime(Chat::new(llm, store.clone()), cfg.auth_token.clone(), cfg.user_id.clone(), relay, runtime);
     let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -52,9 +92,28 @@ async fn main() {
     tracing::info!("JARVIS Cloud escuchando en el puerto {}", cfg.port);
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     let shutdown = async {
-        let _ = tokio::signal::ctrl_c().await;
+        // Docker, Render y Fly paran el servicio con SIGTERM, no con Ctrl+C.
+        #[cfg(unix)]
+        {
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("señal SIGTERM");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
     };
     if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(shutdown).await {
         tracing::error!("el servidor terminó con error: {e}");
+    }
+    // Última copia antes de salir (un redespliegue envía SIGTERM): no se pierde lo de los últimos segundos.
+    for h in background {
+        h.abort();
+    }
+    if store.enabled() {
+        persist::sync_once(store.as_ref(), &data_dir, cfg.core.secret_key.as_ref(), &mut Default::default()).await;
     }
 }

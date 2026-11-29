@@ -2,7 +2,8 @@
 
 use crate::chat::Chat;
 use crate::limiter::FailureLimiter;
-use crate::ws;
+use crate::relay::Relay;
+use crate::{api, pwa, ws};
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -11,14 +12,14 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use jarvis_core::runtime::Runtime;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -29,21 +30,19 @@ pub struct AppState {
     pub auth_token: String,
     pub user_id: String,
     pub limiter: FailureLimiter,
-    /// Canal hacia el agente del PC (si está conectado).
-    pub agent: Mutex<Option<mpsc::UnboundedSender<String>>>,
-    pub pending: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    /// Relé hacia el agente del PC (si está conectado).
+    pub relay: Relay,
+    /// El asistente completo que corre en el servidor (habilidades sin PC). Sin él solo hay chat y relé.
+    pub runtime: Option<Arc<Runtime>>,
 }
 
 impl AppState {
     pub fn new(chat: Chat, auth_token: String, user_id: String) -> Arc<Self> {
-        Arc::new(Self {
-            chat,
-            auth_token,
-            user_id,
-            limiter: FailureLimiter::new(10, Duration::from_secs(60)),
-            agent: Mutex::default(),
-            pending: Mutex::default(),
-        })
+        Self::with_runtime(chat, auth_token, user_id, Relay::default(), None)
+    }
+
+    pub fn with_runtime(chat: Chat, auth_token: String, user_id: String, relay: Relay, runtime: Option<Arc<Runtime>>) -> Arc<Self> {
+        Arc::new(Self { chat, auth_token, user_id, limiter: FailureLimiter::new(10, Duration::from_secs(60)), relay, runtime })
     }
 
     pub fn token_ok(&self, candidate: &str) -> bool {
@@ -51,26 +50,12 @@ impl AppState {
     }
 
     pub fn agent_online(&self) -> bool {
-        self.agent.lock().unwrap().as_ref().is_some_and(|tx| !tx.is_closed())
+        self.relay.online()
     }
 
     /// Envía una orden al agente y espera su resultado.
     pub async fn send_to_agent(&self, text: &str, timeout: Duration) -> Result<Value, String> {
-        let tx = self.agent.lock().unwrap().clone().filter(|tx| !tx.is_closed()).ok_or("El Agent de PC no está conectado ahora mismo")?;
-        let id = uuid::Uuid::new_v4().to_string();
-        let (done_tx, done_rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id.clone(), done_tx);
-        if tx.send(json!({"type": "run_command", "id": id, "text": text}).to_string()).is_err() {
-            self.pending.lock().unwrap().remove(&id);
-            return Err("El Agent de PC no está conectado ahora mismo".into());
-        }
-        match tokio::time::timeout(timeout, done_rx).await {
-            Ok(Ok(v)) => Ok(v),
-            _ => {
-                self.pending.lock().unwrap().remove(&id);
-                Err("El Agent no respondió a tiempo".into())
-            }
-        }
+        self.relay.send(text, timeout).await
     }
 }
 
@@ -105,6 +90,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/memory", get(memory))
         .route("/agent-command", post(agent_command))
         .route("/agent-status", get(agent_status))
+        .merge(api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()
@@ -112,6 +98,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         // El WebSocket se autentica con su primer mensaje; "/" sin upgrade devuelve información básica.
         .route("/", get(root))
         .route("/ws", get(root))
+        .merge(pwa::routes())
+        .merge(api::oauth_routes())
         .merge(protected)
         .layer(RequestBodyLimitLayer::new(256 * 1024))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
