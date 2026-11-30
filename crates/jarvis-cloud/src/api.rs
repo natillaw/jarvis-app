@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 type Shared = State<Arc<AppState>>;
 
@@ -53,6 +54,18 @@ async fn action(
         return (StatusCode::GONE, "Este botón caducó").into_response();
     }
     let Some(rt) = &s.runtime else { return no_runtime() };
+    if matches!(kind.as_str(), "pcok" | "pcno") {
+        // El toque del usuario llega al PC, que consume la aprobación (una sola vez) y ejecuta o cancela.
+        let text = match s.relay.approve(&id, kind == "pcok", Duration::from_secs(20)).await {
+            Ok(v) => v["text"].as_str().unwrap_or("Hecho").to_string(),
+            Err(e) => e,
+        };
+        let ntfy = s.health.ntfy.lock().unwrap().clone();
+        if let Some(n) = ntfy {
+            let _ = n.send(&jarvis_core::notify::Push::new(if kind == "pcok" { "Aprobado" } else { "Rechazado" }, text.clone(), 4)).await;
+        }
+        return text.into_response();
+    }
     let text = match (kind.as_str(), id.parse::<u64>()) {
         ("done", Ok(n)) => match jarvis_core::skills::tasks::complete_and_reschedule(&rt.ctx, n) {
             Ok(Some((t, Some(_)))) => format!("Hecho. Racha: {}", t.completions),

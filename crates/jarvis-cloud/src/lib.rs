@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod api;
 pub mod app;
+pub mod approvals;
 pub mod chat;
 pub mod config;
 pub mod limiter;

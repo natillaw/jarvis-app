@@ -18,10 +18,14 @@ const MAX_INPUT_CHARS: usize = 1000;
 const MAX_TOOL_STEPS: usize = 4;
 const HISTORY_LIMIT: usize = 12;
 const CONFIRM_TTL: Duration = Duration::from_secs(60);
+/// Las órdenes remotas piden una aprobación que llega al teléfono; caduca pronto y hay un tope de pendientes.
+const REMOTE_APPROVAL_TTL: Duration = Duration::from_secs(120);
+const MAX_REMOTE_PENDING: usize = 5;
 const MAX_TOOL_RESULT_CHARS: usize = 4000;
 
-/// De dónde viene la orden. Las remotas (móvil vía cloud) no pueden confirmar acciones de riesgo ni
-/// escribir en el teclado: esas solo se autorizan desde el propio equipo.
+/// De dónde viene la orden. Las remotas (móvil vía cloud) nunca confirman por sí mismas una acción de riesgo ni
+/// escriben en el teclado. Una acción de riesgo pedida en remoto queda *pendiente de aprobación*: solo se ejecuta si
+/// el usuario la aprueba con `approve_remote` (un toque en la notificación de su teléfono, por un canal distinto).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Local,
@@ -66,6 +70,7 @@ pub struct Agent {
     ctx: Arc<SkillContext>,
     history: Mutex<VecDeque<ChatMessage>>,
     pending: Mutex<Option<Pending>>,
+    remote_pending: Mutex<Vec<Pending>>,
 }
 
 fn is_yes(text: &str) -> bool {
@@ -125,7 +130,7 @@ fn truncate(s: &str, max: usize) -> String {
 
 impl Agent {
     pub fn new(llm: Arc<dyn LlmProvider>, registry: Registry, ctx: Arc<SkillContext>) -> Self {
-        Self { llm, registry: Arc::new(registry), ctx, history: Mutex::default(), pending: Mutex::default() }
+        Self { llm, registry: Arc::new(registry), ctx, history: Mutex::default(), pending: Mutex::default(), remote_pending: Mutex::default() }
     }
 
     pub fn registry(&self) -> &Registry {
@@ -177,14 +182,20 @@ impl Agent {
     ) -> Result<Result<crate::skills::SkillOutput, Confirmation>, SkillError> {
         let Some(s) = self.registry.get(skill) else { return Err(SkillError::Invalid(format!("no existe la habilidad «{skill}»"))) };
         if s.risk(&args) == Risk::Confirm {
-            if origin == Origin::Remote {
-                return Err(SkillError::Denied(
-                    lang.tr("esa acción solo se puede autorizar desde el propio equipo", "that action can only be authorized from the computer itself").into(),
-                ));
-            }
             let id = uuid::Uuid::new_v4().simple().to_string();
             let prompt = s.confirm_prompt(&args, lang);
-            *self.pending.lock().unwrap() = Some(Pending { id: id.clone(), skill: skill.into(), args, lang, expires: Instant::now() + CONFIRM_TTL });
+            if origin == Origin::Remote {
+                let mut list = self.remote_pending.lock().unwrap();
+                list.retain(|p| p.expires > Instant::now());
+                if list.len() >= MAX_REMOTE_PENDING {
+                    return Err(SkillError::Denied(
+                        lang.tr("hay demasiadas aprobaciones pendientes; resuélvelas primero", "too many pending approvals; resolve them first").into(),
+                    ));
+                }
+                list.push(Pending { id: id.clone(), skill: skill.into(), args, lang, expires: Instant::now() + REMOTE_APPROVAL_TTL });
+            } else {
+                *self.pending.lock().unwrap() = Some(Pending { id: id.clone(), skill: skill.into(), args, lang, expires: Instant::now() + CONFIRM_TTL });
+            }
             return Ok(Err(Confirmation { id, prompt }));
         }
         self.execute(skill, args, lang).await.map(Ok)
@@ -295,6 +306,21 @@ impl Agent {
             Err(e) => Self::error_text(e, p.lang),
         };
         self.respond(text, p.lang, "confirmed", vec![log])
+    }
+
+    /// Resuelve una aprobación remota (el usuario tocó «Aprobar» o «Rechazar» en el aviso de su teléfono). Cada
+    /// aprobación sirve una sola vez, caduca a los 2 minutos y solo existe si una orden remota la pidió antes.
+    pub async fn approve_remote(&self, id: &str, accept: bool) -> AgentResponse {
+        let found = {
+            let mut list = self.remote_pending.lock().unwrap();
+            list.retain(|p| p.expires > Instant::now());
+            list.iter().position(|p| p.id == id).map(|i| list.remove(i))
+        };
+        match found {
+            Some(p) if accept => self.run_confirmed(p).await,
+            Some(p) => self.respond(p.lang.tr("De acuerdo, cancelado.", "Okay, cancelled."), p.lang, "fast", vec![]),
+            None => self.respond("Esa aprobación ya no es válida (caducó o ya se usó). / That approval is no longer valid.", Lang::Es, "fast", vec![]),
+        }
     }
 
     /// Resuelve una confirmación por id (botón de la interfaz).
@@ -582,16 +608,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_commands_cannot_trigger_or_confirm_risky_actions_nor_type() {
-        let (a, llm, fake, _d) = agent(vec![call("power", json!({"action": "shutdown"})), say("No puedo.")]);
-        // por la ruta rápida
+    async fn remote_commands_cannot_run_or_confirm_risky_actions_by_themselves_nor_type() {
+        let (a, llm, fake, _d) = agent(vec![call("power", json!({"action": "shutdown"})), say("Esperando tu aprobación.")]);
+        // por la ruta rápida: queda pendiente de aprobación, no se ejecuta
         let r = a.process_from("apaga el equipo", Origin::Remote).await;
-        assert!(r.confirmation.is_none() && r.text.contains("solo se puede autorizar desde el propio equipo"), "{}", r.text);
+        assert!(r.confirmation.is_some(), "{}", r.text);
         // por el LLM
         let r2 = a.process_from("ya acabé, descansa", Origin::Remote).await;
-        assert!(r2.confirmation.is_none());
+        assert!(r2.confirmation.is_some());
+        assert!(fake.system.power.lock().unwrap().is_empty(), "nada se ejecuta sin aprobación");
+        // un "confirmo" remoto no aprueba nada (ni la remota ni una local pendiente)
+        a.process_from("confirmo", Origin::Remote).await;
         assert!(fake.system.power.lock().unwrap().is_empty());
-        // un "confirmo" remoto no resuelve una confirmación local pendiente
         let (a2, _l, fake2, _d2) = agent(vec![say("ok")]);
         a2.process("apaga el equipo").await;
         a2.process_from("confirmo", Origin::Remote).await;
@@ -602,6 +630,50 @@ mod tests {
         a3.ctx.dictation.set(true);
         a3.process_from("hola amigo", Origin::Remote).await;
         assert!(fake3.typer.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_remote_request_runs_only_after_the_user_approves_it_once() {
+        let (a, _llm, fake, _d) = agent(vec![]);
+        let r = a.process_from("apaga el equipo", Origin::Remote).await;
+        let id = r.confirmation.expect("pendiente de aprobación").id;
+        assert!(fake.system.power.lock().unwrap().is_empty());
+        // un id inventado no hace nada
+        assert!(a.approve_remote("inventado", true).await.text.contains("ya no es válida"));
+        assert!(fake.system.power.lock().unwrap().is_empty());
+        // aprobada: se ejecuta exactamente una vez
+        let ok = a.approve_remote(&id, true).await;
+        assert_eq!(ok.source, "confirmed");
+        assert_eq!(*fake.system.power.lock().unwrap(), vec![PowerAction::Shutdown]);
+        assert!(a.approve_remote(&id, true).await.text.contains("ya no es válida"), "no se puede reutilizar");
+        assert_eq!(fake.system.power.lock().unwrap().len(), 1);
+        // rechazada: no se ejecuta y tampoco se puede aprobar después
+        let id2 = a.process_from("reinicia el equipo", Origin::Remote).await.confirmation.unwrap().id;
+        assert!(a.approve_remote(&id2, false).await.text.contains("cancelado"));
+        assert!(a.approve_remote(&id2, true).await.text.contains("ya no es válida"));
+        assert_eq!(fake.system.power.lock().unwrap().len(), 1);
+        // la confirmación local sigue siendo independiente
+        let local = a.process("apaga el equipo").await.confirmation.unwrap().id;
+        assert!(a.approve_remote(&local, true).await.text.contains("ya no es válida"), "una confirmación local no se aprueba por la vía remota");
+        assert_eq!(fake.system.power.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pending_remote_approvals_are_capped_and_expire() {
+        let (a, _llm, fake, _d) = agent(vec![]);
+        let mut ids = vec![];
+        for _ in 0..MAX_REMOTE_PENDING {
+            ids.push(a.process_from("apaga el equipo", Origin::Remote).await.confirmation.unwrap().id);
+        }
+        let r = a.process_from("apaga el equipo", Origin::Remote).await;
+        assert!(r.confirmation.is_none() && r.text.contains("demasiadas aprobaciones"), "{}", r.text);
+        // caducan
+        for p in a.remote_pending.lock().unwrap().iter_mut() {
+            p.expires = Instant::now() - Duration::from_secs(1);
+        }
+        assert!(a.approve_remote(&ids[0], true).await.text.contains("ya no es válida"));
+        assert!(fake.system.power.lock().unwrap().is_empty());
+        assert!(a.process_from("apaga el equipo", Origin::Remote).await.confirmation.is_some(), "al caducar se libera el cupo");
     }
 
     #[test]

@@ -23,7 +23,11 @@ pub fn verify(key: &str, kind: &str, id: &str, exp: i64, sig: &str) -> bool {
 }
 
 pub fn url(public_url: &str, key: &str, kind: &str, id: &str, now: i64) -> String {
-    let exp = now + TTL_DAYS * 24 * 3600;
+    url_ttl(public_url, key, kind, id, now, TTL_DAYS * 24 * 3600)
+}
+
+pub fn url_ttl(public_url: &str, key: &str, kind: &str, id: &str, now: i64, ttl_secs: i64) -> String {
+    let exp = now + ttl_secs;
     format!("{}/a/{kind}/{id}/{exp}/{}", public_url.trim_end_matches('/'), sign(key, kind, id, exp))
 }
 

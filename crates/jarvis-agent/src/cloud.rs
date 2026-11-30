@@ -17,11 +17,20 @@ pub async fn handle_message(rt: &Runtime, raw: &str) -> Option<String> {
             let id = msg["id"].as_str()?.to_string();
             let text = msg["text"].as_str().unwrap_or("");
             let resp = rt.agent.process_from(text, Origin::Remote).await;
+            // Si la orden pide algo de riesgo, el resultado lleva la aprobación pendiente: el cloud se la manda al
+            // teléfono del usuario y solo con su toque llega `approve`.
             Some(
                 json!({"type": "command_result", "id": id, "result": {
-                "text": resp.text, "response": resp.text, "language": resp.language, "source": resp.source, "actions": resp.actions}})
+                "text": resp.text, "response": resp.text, "language": resp.language, "source": resp.source, "actions": resp.actions,
+                "confirmation": resp.confirmation}})
                 .to_string(),
             )
+        }
+        "approve" => {
+            let req = msg["req"].as_str()?.to_string();
+            let id = msg["id"].as_str()?;
+            let resp = rt.agent.approve_remote(id, msg["accept"].as_bool() == Some(true)).await;
+            Some(json!({"type": "approve_result", "req": req, "result": {"text": resp.text, "language": resp.language, "actions": resp.actions}}).to_string())
         }
         "ping" => Some(json!({"type": "pong"}).to_string()),
         _ => None,
@@ -90,7 +99,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_commands_run_but_risky_ones_are_denied() {
+    async fn remote_commands_run_but_risky_ones_wait_for_the_users_approval() {
         let (rt, fake, _d) = runtime(|_| {});
         let ok = handle_message(&rt, r#"{"type":"run_command","id":"1","text":"sube el volumen"}"#).await.unwrap();
         let v: Value = serde_json::from_str(&ok).unwrap();
@@ -100,10 +109,24 @@ mod tests {
 
         let risky = handle_message(&rt, r#"{"type":"run_command","id":"2","text":"apaga el equipo"}"#).await.unwrap();
         let v: Value = serde_json::from_str(&risky).unwrap();
-        assert!(v["result"]["text"].as_str().unwrap().contains("solo se puede autorizar desde el propio equipo"));
+        let approval = v["result"]["confirmation"]["id"].as_str().expect("la orden queda pendiente de aprobación").to_string();
+        assert!(v["result"]["confirmation"]["prompt"].as_str().unwrap().to_lowercase().contains("apag"));
         // y un "confirmo" remoto posterior tampoco lo ejecuta
         handle_message(&rt, r#"{"type":"run_command","id":"3","text":"confirmo"}"#).await;
         assert!(fake.system.power.lock().unwrap().is_empty());
+        // un id inventado no aprueba nada
+        let bogus = handle_message(&rt, r#"{"type":"approve","req":"r0","id":"inventado","accept":true}"#).await.unwrap();
+        assert!(bogus.contains("ya no es válida"));
+        assert!(fake.system.power.lock().unwrap().is_empty());
+        // la aprobación real ejecuta exactamente una vez
+        let ok = handle_message(&rt, &json!({"type": "approve", "req": "r1", "id": approval, "accept": true}).to_string()).await.unwrap();
+        let v: Value = serde_json::from_str(&ok).unwrap();
+        assert_eq!((v["type"].as_str(), v["req"].as_str()), (Some("approve_result"), Some("r1")));
+        assert_eq!(fake.system.power.lock().unwrap().len(), 1);
+        handle_message(&rt, &json!({"type": "approve", "req": "r2", "id": approval, "accept": true}).to_string()).await;
+        assert_eq!(fake.system.power.lock().unwrap().len(), 1, "no se puede reutilizar");
+        // sin `req` no hay a quién responder
+        assert!(handle_message(&rt, r#"{"type":"approve","id":"x","accept":true}"#).await.is_none());
     }
 
     #[tokio::test]

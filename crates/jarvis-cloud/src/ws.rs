@@ -114,8 +114,10 @@ pub async fn handle(socket: WebSocket, state: Arc<AppState>, ip: Option<IpAddr>)
                 }
                 Err(e) => send(json!({"type": "agent_offline", "error": e})),
             },
-            (Role::Agent, "command_result") => {
-                if let Some(id) = msg["id"].as_str() {
+            (Role::Agent, "command_result" | "approve_result") => {
+                // `command_result` responde por `id`; `approve_result`, por `req`.
+                let key = if msg["type"] == "approve_result" { &msg["req"] } else { &msg["id"] };
+                if let Some(id) = key.as_str() {
                     if let Some(done) = state.relay.pending.lock().unwrap().remove(id) {
                         let _ = done.send(msg["result"].clone());
                     }

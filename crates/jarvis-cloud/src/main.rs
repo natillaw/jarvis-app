@@ -66,6 +66,14 @@ async fn main() {
         }
     };
     let mut background = vec![];
+    // Aprobar desde el móvil las acciones de riesgo pedidas en remoto: necesita avisos (ntfy) y la URL pública para los botones.
+    match (&cfg.public_url, &cfg.core.ntfy) {
+        (Some(url), Some(n)) => {
+            jarvis_cloud::approvals::install(&relay, Arc::new(Ntfy::new(n.clone(), reqwest::Client::new())), url.clone(), cfg.auth_token.clone());
+            tracing::info!("las acciones de riesgo pedidas desde el móvil se aprueban con un toque en la notificación");
+        }
+        _ => tracing::warn!("sin NTFY_TOPIC y URL pública, las acciones de riesgo remotas (apagar, etc.) no se pueden aprobar desde el móvil"),
+    }
     let health_ntfy: Option<Arc<Ntfy>> = cfg.core.ntfy.as_ref().map(|n| Arc::new(Ntfy::new(n.clone(), reqwest::Client::new())));
     let health = Arc::new(jarvis_cloud::app::Health::default());
     *health.ntfy.lock().unwrap() = health_ntfy.clone();

@@ -378,3 +378,177 @@ async fn google_login_url_is_only_offered_when_configured() {
     let page = s.http.get(s.url("/google/callback?code=x&state=y")).send().await.unwrap().text().await.unwrap();
     assert!(page.contains("No se pudo conectar Google"), "{page}");
 }
+
+// ───────────────── Aprobar acciones del PC desde el móvil ─────────────────
+
+/// Servidor con avisos (ntfy simulado) y la aprobación remota instalada, como en `main`.
+async fn start_with_approvals(groq_uri: &str, ntfy_uri: &str) -> (Srv, Arc<jarvis_core::notify::Ntfy>) {
+    use jarvis_core::config::NtfyConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let groq = groq_uri.to_string();
+    let cfg = Config::from_lookup(move |k| match k {
+        "JARVIS_DATA_DIR" => Some(data.to_string_lossy().into_owned()),
+        "GROQ_API_KEY" => Some("k".into()),
+        "GROQ_BASE_URL" => Some(groq.clone()),
+        _ => None,
+    })
+    .unwrap();
+    let relay = Relay::default();
+    let rt = Arc::new(Runtime::new_cloud(cfg, vec![Arc::new(PcRelay(relay.clone()))]).unwrap());
+    let ntfy = Arc::new(jarvis_core::notify::Ntfy::new(
+        NtfyConfig { url: ntfy_uri.into(), topic: "jarvis-tema-secreto-1".into(), token: None, quiet: None },
+        reqwest::Client::new(),
+    ));
+    jarvis_cloud::approvals::install(&relay, ntfy.clone(), "https://j.example.com".into(), TOKEN.into());
+    let health = Arc::new(jarvis_cloud::app::Health::default());
+    *health.ntfy.lock().unwrap() = Some(ntfy.clone());
+    let chat = Chat::new(Arc::new(FallbackLlm::new(vec![])), Arc::new(MemStore::default()));
+    let state = AppState::with_parts(chat, TOKEN.into(), "default".into(), relay, Some(rt.clone()), health);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (Srv { addr, rt, http: reqwest::Client::new(), _dir: dir }, ntfy)
+}
+
+type AgentWs = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect_agent(s: &Srv) -> AgentWs {
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/", s.addr)).await.unwrap();
+    ws.send(Message::text(json!({"type": "auth", "token": TOKEN, "role": "agent"}).to_string())).await.unwrap();
+    let _ = ws.next().await;
+    ws
+}
+
+async fn next_json(ws: &mut AgentWs) -> Value {
+    loop {
+        if let Some(Ok(Message::Text(t))) = tokio::time::timeout(Duration::from_secs(10), ws.next()).await.expect("timeout") {
+            return serde_json::from_str(t.as_str()).unwrap();
+        }
+    }
+}
+
+/// Convierte la URL pública de un botón en la ruta local equivalente.
+fn local_path(url: &str) -> String {
+    url.strip_prefix("https://j.example.com").unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_risky_pc_action_asked_from_the_phone_runs_only_after_a_tap_on_the_notification() {
+    let groq = MockServer::start().await;
+    for body in [completion("", Some(("pc", json!({"command": "apaga el equipo"})))), completion("Te pedí la aprobación en el teléfono.", None)] {
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(body)).up_to_n_times(1).mount(&groq).await;
+    }
+    let ntfy_server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).mount(&ntfy_server).await;
+    let (s, _ntfy) = start_with_approvals(&groq.uri(), &ntfy_server.uri()).await;
+    let mut pc = connect_agent(&s).await;
+
+    // 1) el móvil pide apagar; el PC responde que queda pendiente de aprobación
+    let phone = tokio::spawn({
+        let http = s.http.clone();
+        let url = s.url("/api/command");
+        async move { http.post(url).bearer_auth(TOKEN).json(&json!({"text": "apaga mi PC"})).send().await.unwrap().json::<Value>().await.unwrap() }
+    });
+    let cmd = next_json(&mut pc).await;
+    assert_eq!((cmd["type"].as_str(), cmd["text"].as_str()), (Some("run_command"), Some("apaga el equipo")));
+    pc.send(Message::text(
+        json!({"type": "command_result", "id": cmd["id"], "result": {"text": "¿Apagar el equipo?", "confirmation": {"id": "aprob123", "prompt": "¿Apagar el equipo?"}}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let reply = phone.await.unwrap();
+    assert_eq!(reply["text"], "Te pedí la aprobación en el teléfono.");
+    // lo que el LLM vio como resultado de la herramienta no contiene ningún identificador ni URL de aprobación
+    let llm_calls = groq.received_requests().await.unwrap();
+    let second = llm_calls[1].body_json::<Value>().unwrap().to_string();
+    assert!(second.contains("necesita tu aprobación") && !second.contains("aprob123") && !second.contains("/a/pcok"), "{second}");
+
+    // 2) el aviso salió al tema de ntfy, con dos botones firmados de vida corta
+    let pushes: Vec<Value> = ntfy_server.received_requests().await.unwrap().iter().map(|r| r.body_json().unwrap()).collect();
+    assert_eq!(pushes.len(), 1);
+    assert_eq!((pushes[0]["title"].as_str(), pushes[0]["priority"].as_u64()), (Some("Aprobar en el PC"), Some(5)));
+    let urls: Vec<String> = pushes[0]["actions"].as_array().unwrap().iter().map(|a| a["url"].as_str().unwrap().to_string()).collect();
+    assert_eq!(pushes[0]["actions"][0]["label"], "Aprobar");
+    assert!(urls.iter().all(|u| !u.contains(TOKEN)), "el token del servidor nunca viaja por ntfy");
+    assert!(urls[0].contains("/a/pcok/aprob123/") && urls[1].contains("/a/pcno/aprob123/"));
+    let exp: i64 = urls[0].split('/').nth(6).unwrap().parse().unwrap();
+    assert!((exp - chrono::Utc::now().timestamp() - 120).abs() < 10, "caduca en ~2 minutos");
+
+    // 3) una firma alterada no llega al PC
+    let forged = local_path(&urls[0]).replace("aprob123", "otra");
+    assert_eq!(s.http.post(s.url(&forged)).send().await.unwrap().status(), 403);
+    // 4) GET (vista previa del enlace) no aprueba nada
+    assert_eq!(s.http.get(s.url(&local_path(&urls[0]))).send().await.unwrap().status(), 405);
+
+    // 5) el toque en «Aprobar»: el PC recibe `approve`, ejecuta y responde
+    let tap = tokio::spawn({
+        let http = s.http.clone();
+        let url = s.url(&local_path(&urls[0]));
+        async move { http.post(url).send().await.unwrap() }
+    });
+    let approve = next_json(&mut pc).await;
+    assert_eq!((approve["type"].as_str(), approve["id"].as_str(), approve["accept"].as_bool()), (Some("approve"), Some("aprob123"), Some(true)), "{approve}");
+    pc.send(Message::text(json!({"type": "approve_result", "req": approve["req"], "result": {"text": "Apagando el equipo."}}).to_string())).await.unwrap();
+    let r = tap.await.unwrap();
+    assert_eq!((r.status().as_u16(), r.text().await.unwrap().as_str()), (200, "Apagando el equipo."));
+    // y el resultado llega también al teléfono como aviso
+    let pushes: Vec<Value> = ntfy_server.received_requests().await.unwrap().iter().map(|r| r.body_json().unwrap()).collect();
+    assert_eq!((pushes[1]["title"].as_str(), pushes[1]["message"].as_str()), (Some("Aprobado"), Some("Apagando el equipo.")));
+}
+
+#[tokio::test]
+async fn rejecting_sends_accept_false_and_an_offline_pc_is_reported_not_hung() {
+    let groq = MockServer::start().await;
+    let ntfy_server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).mount(&ntfy_server).await;
+    let (s, _n) = start_with_approvals(&groq.uri(), &ntfy_server.uri()).await;
+
+    // PC apagado: respuesta clara
+    let sig = |kind: &str| {
+        let exp = chrono::Utc::now().timestamp() + 100;
+        format!("/a/{kind}/xyz/{exp}/{}", jarvis_cloud::actions::sign(TOKEN, kind, "xyz", exp))
+    };
+    let r = s.http.post(s.url(&sig("pcok"))).send().await.unwrap();
+    assert_eq!((r.status().as_u16(), r.text().await.unwrap().as_str()), (200, "El Agent de PC no está conectado ahora mismo"));
+
+    // con el PC encendido, «Rechazar» manda accept=false
+    let mut pc = connect_agent(&s).await;
+    let tap = tokio::spawn({
+        let http = s.http.clone();
+        let url = s.url(&sig("pcno"));
+        async move { http.post(url).send().await.unwrap().text().await.unwrap() }
+    });
+    let msg = next_json(&mut pc).await;
+    assert_eq!((msg["type"].as_str(), msg["accept"].as_bool()), (Some("approve"), Some(false)));
+    pc.send(Message::text(json!({"type": "approve_result", "req": msg["req"], "result": {"text": "De acuerdo, cancelado."}}).to_string())).await.unwrap();
+    assert_eq!(tap.await.unwrap(), "De acuerdo, cancelado.");
+
+    // un botón caducado ni siquiera llega al PC
+    let exp = chrono::Utc::now().timestamp() - 5;
+    let expired = format!("/a/pcok/xyz/{exp}/{}", jarvis_cloud::actions::sign(TOKEN, "pcok", "xyz", exp));
+    assert_eq!(s.http.post(s.url(&expired)).send().await.unwrap().status(), 410);
+}
+
+#[tokio::test]
+async fn without_notifications_risky_remote_actions_explain_they_must_be_done_on_the_pc() {
+    let groq = MockServer::start().await;
+    for body in [completion("", Some(("pc", json!({"command": "apaga el equipo"})))), completion("Hazlo desde el PC.", None)] {
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(body)).up_to_n_times(1).mount(&groq).await;
+    }
+    let s = start(Some(&groq.uri())).await; // sin ntfy ni URL pública: no hay gancho de aprobación
+    let mut pc = connect_agent(&s).await;
+    let phone = tokio::spawn({
+        let http = s.http.clone();
+        let url = s.url("/api/command");
+        async move { http.post(url).bearer_auth(TOKEN).json(&json!({"text": "apaga mi PC"})).send().await.unwrap().json::<Value>().await.unwrap() }
+    });
+    let cmd = next_json(&mut pc).await;
+    pc.send(Message::text(json!({"type": "command_result", "id": cmd["id"], "result": {"confirmation": {"id": "x1", "prompt": "¿Apagar?"}}}).to_string()))
+        .await
+        .unwrap();
+    phone.await.unwrap();
+    let second = groq.received_requests().await.unwrap()[1].body_json::<Value>().unwrap().to_string();
+    assert!(second.contains("no tengo forma de pedirte la aprobación"), "{second}");
+}
