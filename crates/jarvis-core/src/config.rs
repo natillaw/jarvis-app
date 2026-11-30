@@ -113,6 +113,15 @@ pub struct Config {
     /// Símbolo de moneda para los gastos (`JARVIS_CURRENCY`, por defecto «$»).
     pub currency: String,
     pub news_url: String,
+    /// Scripts de Home Assistant (`script.nombre`) para «estoy fuera» y «ya llegué».
+    pub away_script: Option<String>,
+    pub back_script: Option<String>,
+}
+
+/// Solo entidades `script.*` (no se aceptan cerraduras, alarmas ni otros dominios).
+fn valid_script(s: &str, var: &str) -> Result<String, String> {
+    let ok = s.strip_prefix("script.").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
+    ok.then(|| s.to_string()).ok_or_else(|| format!("{var} debe ser una entidad de Home Assistant tipo script.nombre"))
 }
 
 fn non_empty(v: Option<String>) -> Option<String> {
@@ -233,6 +242,8 @@ impl Config {
             open_meteo_geo_url: "https://geocoding-api.open-meteo.com/v1".into(),
             currency: g("JARVIS_CURRENCY").map(|c| c.chars().take(4).collect()).unwrap_or_else(|| "$".into()),
             news_url: "https://news.google.com".into(),
+            away_script: g("JARVIS_AWAY_SCRIPT").map(|s| valid_script(&s, "JARVIS_AWAY_SCRIPT")).transpose()?,
+            back_script: g("JARVIS_BACK_SCRIPT").map(|s| valid_script(&s, "JARVIS_BACK_SCRIPT")).transpose()?,
         })
     }
 
@@ -287,6 +298,16 @@ mod tests {
         let c = cfg(&[("NTFY_TOPIC", "jarvis-4f9a1c2b7e"), ("NTFY_QUIET", "23:00-06:30")]).unwrap();
         assert!(c.ntfy.unwrap().quiet.is_some());
         assert!(cfg(&[("NTFY_TOPIC", "jarvis-4f9a1c2b7e"), ("NTFY_QUIET", "x")]).is_err());
+    }
+
+    #[test]
+    fn away_scripts_must_be_script_entities() {
+        let c = cfg(&[("JARVIS_AWAY_SCRIPT", "script.jarvis_away"), ("JARVIS_BACK_SCRIPT", "script.vuelta_2")]).unwrap();
+        assert_eq!((c.away_script.as_deref(), c.back_script.as_deref()), (Some("script.jarvis_away"), Some("script.vuelta_2")));
+        for bad in ["lock.puerta", "script.", "script.Mayusculas", "script.a b", "alarm_control_panel.casa"] {
+            assert!(cfg(&[("JARVIS_AWAY_SCRIPT", bad)]).is_err(), "{bad}");
+        }
+        assert!(cfg(&[]).unwrap().away_script.is_none());
     }
 
     #[test]

@@ -16,6 +16,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 pub mod apps;
+pub mod away;
 pub mod briefing;
 pub mod clipboard;
 pub mod code;
@@ -201,6 +202,7 @@ pub fn registry_for(ctx: &Arc<SkillContext>, integrations: &Integrations, profil
         r.register(Arc::new(files::FindFiles(ctx.clone())));
         r.register(Arc::new(steam::SteamPick(ctx.clone())));
         r.register(Arc::new(dictation::DictationSkill(ctx.clone())));
+        r.register(Arc::new(away::AwaySkill(ctx.clone())));
     }
     r.register(Arc::new(memory_skill::Remember(ctx.clone())));
     r.register(Arc::new(memory_skill::Recall(ctx.clone())));

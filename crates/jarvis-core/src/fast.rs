@@ -48,6 +48,12 @@ pub fn parse(text: &str) -> Option<FastIntent> {
         return None;
     }
 
+    if re!(r"(?i)^(estoy fuera|me voy( de casa)?|modo fuera|i'?m leaving|i'?m heading out|away mode)$").is_match(&t) {
+        return intent("away", json!({"mode": "away"}));
+    }
+    if re!(r"(?i)^(ya llegu[ée]|ya volv[ií]|estoy en casa|estoy de vuelta|i'?m (back|home))$").is_match(&t) {
+        return intent("away", json!({"mode": "back"}));
+    }
     if re!(r"(?i)^(cancela|cancelar|detén|deten|cancel|abort)\s+(el\s+|the\s+)?(apagado|reinicio|shutdown|restart)").is_match(&t) {
         return intent("power", json!({"action": "cancel"}));
     }
@@ -153,6 +159,11 @@ mod tests {
     #[test]
     fn timers_parse_units() {
         assert_eq!(skill("pon un temporizador de 5 minutos"), Some(("timer", json!({"action": "set", "seconds": 300}))));
+        assert_eq!(skill("estoy fuera"), Some(("away", json!({"mode": "away"}))));
+        assert_eq!(skill("Jarvis, me voy de casa"), Some(("away", json!({"mode": "away"}))));
+        assert_eq!(skill("ya llegué"), Some(("away", json!({"mode": "back"}))));
+        assert_eq!(skill("I'm home"), Some(("away", json!({"mode": "back"}))));
+        assert_eq!(skill("estoy fuera de casa buscando trabajo"), None, "frases largas las resuelve el LLM");
         assert_eq!(skill("set a timer for 90 seconds"), Some(("timer", json!({"action": "set", "seconds": 90}))));
         assert_eq!(skill("temporizador de 1.5 horas"), Some(("timer", json!({"action": "set", "seconds": 5400}))));
         assert_eq!(skill("cancela el temporizador"), Some(("timer", json!({"action": "cancel"}))));
