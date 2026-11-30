@@ -71,7 +71,7 @@ async fn main() {
         if let Some(n) = &cfg.core.ntfy {
             let ntfy = Arc::new(Ntfy::new(n.clone(), reqwest::Client::new()));
             background.push(ntfy.clone().spawn_forwarder(&rt.events));
-            background.push(notify::spawn_followup_watcher(rt.ctx.jobs.clone(), ntfy, Duration::from_secs(3600)));
+            background.push(notify::spawn_followup_watcher(rt.ctx.jobs.clone(), ntfy, rt.integrations.google.clone(), Duration::from_secs(3600)));
             tracing::info!("avisos push activados (ntfy)");
         } else {
             tracing::warn!("NTFY_TOPIC no configurado: los recordatorios no llegarán al teléfono");

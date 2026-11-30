@@ -187,6 +187,9 @@ pub struct Application {
     pub interview_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub followup_notified: bool,
+    /// Correo de la persona de contacto (para dejar el borrador de seguimiento).
+    #[serde(default)]
+    pub contact: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -204,6 +207,18 @@ pub struct JobUpdate {
     pub status: Option<JobStatus>,
     pub notes: Option<String>,
     pub interview_at: Option<DateTime<Utc>>,
+    pub contact: Option<String>,
+}
+
+/// Un correo de contacto válido y sin saltos de línea (se usa en cabeceras de un borrador).
+pub fn valid_contact(s: &str) -> bool {
+    let s = s.trim();
+    s.len() <= 120
+        && !s.contains(char::is_whitespace)
+        && s.matches('@').count() == 1
+        && !s.starts_with('@')
+        && !s.ends_with('@')
+        && s.split('@').nth(1).is_some_and(|d| d.contains('.'))
 }
 
 #[derive(Debug, PartialEq)]
@@ -233,6 +248,7 @@ impl JobBoard {
                 updated: now,
                 interview_at: None,
                 followup_notified: false,
+                contact: None,
             };
             d.apps.push(a.clone());
             a
@@ -282,6 +298,9 @@ impl JobBoard {
             }
             if u.interview_at.is_some() {
                 a.interview_at = u.interview_at;
+            }
+            if let Some(c) = u.contact.filter(|c| valid_contact(c)) {
+                a.contact = Some(c.trim().to_string());
             }
             a.updated = Utc::now();
             Some(a.clone())
@@ -402,11 +421,29 @@ mod tests {
     }
 
     #[test]
+    fn contacts_must_look_like_a_single_safe_email() {
+        assert!(valid_contact("ana@acme.com") && valid_contact(" ana.p@acme.co.uk "));
+        for bad in ["", "ana", "ana@acme", "@acme.com", "ana@", "a@b.com\r\nBcc: x@y.com", "a b@acme.com", "a@b.com,c@d.com@e.com"] {
+            assert!(!valid_contact(bad), "{bad:?}");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let b = JobBoard::open(d.path().join("j.json")).unwrap();
+        let a = b.add("Acme", "Dev", JobStatus::Applied, None, "").unwrap();
+        b.update(a.id, JobUpdate { contact: Some("no es un correo".into()), ..Default::default() }).unwrap();
+        assert_eq!(b.get(a.id).unwrap().contact, None, "un contacto inválido se ignora");
+        b.update(a.id, JobUpdate { contact: Some("rrhh@acme.com".into()), ..Default::default() }).unwrap();
+        assert_eq!(b.get(a.id).unwrap().contact.as_deref(), Some("rrhh@acme.com"));
+    }
+
+    #[test]
     fn update_appends_notes_and_sets_interview() {
         let (b, _d) = jobs();
         let a = b.add("Acme", "Dev", JobStatus::Applied, None, "referido").unwrap();
         let when = Utc::now() + Duration::days(2);
-        let u = b.update(a.id, JobUpdate { status: Some(JobStatus::Interview), notes: Some("con Ana".into()), interview_at: Some(when) }).unwrap().unwrap();
+        let u = b
+            .update(a.id, JobUpdate { status: Some(JobStatus::Interview), notes: Some("con Ana".into()), interview_at: Some(when), contact: None })
+            .unwrap()
+            .unwrap();
         assert_eq!((u.status, u.notes.as_str(), u.interview_at), (JobStatus::Interview, "referido | con Ana", Some(when)));
         assert!(b.update(999, JobUpdate::default()).unwrap().is_none());
         assert_eq!(b.counts().iter().find(|(s, _)| *s == JobStatus::Interview).unwrap().1, 1);

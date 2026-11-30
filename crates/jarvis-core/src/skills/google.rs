@@ -405,12 +405,12 @@ impl Skill for EmailSkill {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    async fn client(server: &MockServer) -> (Arc<GoogleClient>, tempfile::TempDir) {
+    pub(crate) async fn client(server: &MockServer) -> (Arc<GoogleClient>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let cfg = GoogleConfig { client_id: "gid".into(), client_secret: "gsec".into(), redirect_uri: "http://127.0.0.1:3847/google/callback".into() };
         let uri = server.uri();

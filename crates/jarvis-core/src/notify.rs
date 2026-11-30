@@ -4,6 +4,9 @@
 use crate::board::JobBoard;
 use crate::config::NtfyConfig;
 use crate::events::Event;
+use crate::lang::Lang;
+use crate::skills::google::GoogleClient;
+use crate::skills::jobs::create_followup_draft;
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use std::sync::Arc;
@@ -84,12 +87,22 @@ impl Ntfy {
 }
 
 /// Avisa de las postulaciones sin respuesta tras `days` días (una sola vez cada una; solo se marca si el aviso salió).
-pub async fn notify_followups(jobs: &JobBoard, ntfy: &Ntfy, now: DateTime<Utc>, days: i64) -> usize {
+/// Si hay Google conectado y se conoce el correo de contacto, deja además el borrador de seguimiento en Gmail.
+pub async fn notify_followups(jobs: &JobBoard, ntfy: &Ntfy, google: Option<&GoogleClient>, now: DateTime<Utc>, days: i64) -> usize {
     let mut sent = 0;
     for a in jobs.due_followups(now, days) {
+        let drafted = match google.filter(|g| g.is_logged_in() && a.contact.is_some()) {
+            Some(g) => create_followup_draft(g, &a, Lang::Es).await.is_ok(),
+            None => false,
+        };
         let p = Push {
             title: "Seguimiento pendiente".into(),
-            message: format!("Hace {days}+ días que postulaste a «{}» en {} y no hay respuesta. ¿Escribes un seguimiento?", a.role, a.company),
+            message: format!(
+                "Hace {days}+ días que postulaste a «{}» en {} y no hay respuesta. {}",
+                a.role,
+                a.company,
+                if drafted { "Dejé un borrador de seguimiento en tu Gmail: revísalo y envíalo." } else { "¿Escribes un seguimiento?" }
+            ),
             priority: 3,
         };
         match ntfy.send(&p).await {
@@ -103,12 +116,17 @@ pub async fn notify_followups(jobs: &JobBoard, ntfy: &Ntfy, now: DateTime<Utc>, 
     sent
 }
 
-pub fn spawn_followup_watcher(jobs: Arc<JobBoard>, ntfy: Arc<Ntfy>, every: std::time::Duration) -> tokio::task::JoinHandle<()> {
+pub fn spawn_followup_watcher(
+    jobs: Arc<JobBoard>,
+    ntfy: Arc<Ntfy>,
+    google: Option<Arc<GoogleClient>>,
+    every: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(every);
         loop {
             tick.tick().await;
-            notify_followups(&jobs, &ntfy, Utc::now(), 7).await;
+            notify_followups(&jobs, &ntfy, google.as_deref(), Utc::now(), 7).await;
         }
     })
 }
@@ -166,7 +184,7 @@ mod tests {
         let later = Utc::now() + chrono::Duration::days(8);
 
         let down = Ntfy::new(cfg("http://127.0.0.1:1", None), reqwest::Client::new());
-        assert_eq!(notify_followups(&jobs, &down, later, 7).await, 0);
+        assert_eq!(notify_followups(&jobs, &down, None, later, 7).await, 0);
         assert_eq!(jobs.due_followups(later, 7).len(), 1, "si el aviso falló, se reintenta");
 
         let server = MockServer::start().await;
@@ -177,8 +195,40 @@ mod tests {
             .mount(&server)
             .await;
         let up = Ntfy::new(cfg(&server.uri(), None), reqwest::Client::new());
-        assert_eq!(notify_followups(&jobs, &up, later, 7).await, 1);
-        assert_eq!(notify_followups(&jobs, &up, later, 7).await, 0, "una sola vez");
+        assert_eq!(notify_followups(&jobs, &up, None, later, 7).await, 1);
+        assert_eq!(notify_followups(&jobs, &up, None, later, 7).await, 0, "una sola vez");
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_with_a_known_contact_also_leaves_a_gmail_draft() {
+        use crate::board::{JobStatus, JobUpdate};
+        use crate::skills::google::tests::client;
+        let gserver = MockServer::start().await;
+        let (g, _gd) = client(&gserver).await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path("/gmail/users/me/drafts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&gserver)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = JobBoard::open(dir.path().join("j.json")).unwrap();
+        let a = jobs.add("Acme", "Backend", JobStatus::Applied, None, "").unwrap();
+        jobs.update(a.id, JobUpdate { contact: Some("rrhh@acme.com".into()), ..Default::default() }).unwrap();
+        jobs.add("Globex", "SRE", JobStatus::Applied, None, "").unwrap(); // sin contacto: solo aviso
+
+        let ntfy_server = MockServer::start().await;
+        Mock::given(method("POST")).and(body_partial_json(json!({"message": "Hace 7+ días que postulaste a «Backend» en Acme y no hay respuesta. Dejé un borrador de seguimiento en tu Gmail: revísalo y envíalo."}))).respond_with(ResponseTemplate::new(200)).expect(1).mount(&ntfy_server).await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"message": "Hace 7+ días que postulaste a «SRE» en Globex y no hay respuesta. ¿Escribes un seguimiento?"})))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&ntfy_server)
+            .await;
+        let ntfy = Ntfy::new(cfg(&ntfy_server.uri(), None), reqwest::Client::new());
+        assert_eq!(notify_followups(&jobs, &ntfy, Some(&g), Utc::now() + chrono::Duration::days(8), 7).await, 2);
+        // jamás se llamó a un endpoint de envío
+        assert!(!gserver.received_requests().await.unwrap().iter().any(|r| r.url.path().ends_with("/send")));
     }
 
     #[tokio::test]

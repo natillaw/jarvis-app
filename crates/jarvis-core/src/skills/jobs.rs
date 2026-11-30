@@ -1,6 +1,6 @@
 use super::google::{GoogleClient, MailItem};
 use super::*;
-use crate::board::{Application, JobStatus, JobUpdate, Lookup};
+use crate::board::{valid_contact, Application, JobStatus, JobUpdate, Lookup};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::json;
@@ -9,6 +9,57 @@ use serde_json::json;
 pub struct JobsSkill {
     pub ctx: Arc<SkillContext>,
     pub google: Option<Arc<GoogleClient>>,
+}
+
+/// Asunto y cuerpo del correo de seguimiento (en borrador: el usuario lo revisa y lo envía).
+pub fn followup_draft(app: &Application, lang: Lang, now: chrono::DateTime<Utc>) -> (String, String) {
+    let days = (now - app.created).num_days().max(1);
+    match lang {
+        Lang::Es => (
+            format!("Seguimiento de mi postulación: {}", app.role),
+            format!(
+                "Hola,\n\nHace {days} días postulé al puesto de {} en {} y quería saber si hay novedades sobre el proceso. \
+                 Sigo muy interesado/a y quedo atento/a por si necesitan más información de mi parte.\n\nGracias por su tiempo.\nSaludos cordiales",
+                app.role, app.company
+            ),
+        ),
+        Lang::En => (
+            format!("Following up on my application: {}", app.role),
+            format!(
+                "Hello,\n\nI applied for the {} position at {} {days} days ago and wanted to check whether there is any update. \
+                 I remain very interested and am happy to provide anything else you may need.\n\nThank you for your time.\nBest regards",
+                app.role, app.company
+            ),
+        ),
+    }
+}
+
+/// Deja el borrador de seguimiento en Gmail (nunca lo envía). Necesita el correo de contacto.
+pub async fn create_followup_draft(google: &GoogleClient, app: &Application, lang: Lang) -> Result<(), SkillError> {
+    let to = app.contact.as_deref().filter(|c| valid_contact(c)).ok_or_else(|| SkillError::Invalid("no tengo el correo de contacto de esa empresa".into()))?;
+    let (subject, body) = followup_draft(app, lang, Utc::now());
+    google.create_draft(to, &subject, &body).await
+}
+
+/// Reúne lo que Jarvis sabe de una postulación para preparar la entrevista.
+fn prep_context(app: &Application, memory: &[String], now: chrono::DateTime<Utc>) -> String {
+    let mut s =
+        format!("Empresa: {}. Puesto: {}. Estado: {}. Postulaste hace {} días.", app.company, app.role, app.status.label_es(), (now - app.created).num_days());
+    if let Some(at) = app.interview_at {
+        s.push_str(&format!(" Entrevista: {}.", at.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M")));
+    }
+    if !app.notes.is_empty() {
+        s.push_str(&format!(" Notas: {}.", app.notes));
+    }
+    if let Some(u) = &app.url {
+        s.push_str(&format!(" Oferta: {u}."));
+    }
+    if memory.is_empty() {
+        s.push_str(" En tu memoria no hay nada más relacionado.");
+    } else {
+        s.push_str(&format!(" De tu memoria: {}.", memory.join(" | ")));
+    }
+    s
 }
 
 /// Qué estado sugiere el asunto de un correo. Reglas fijas, no un LLM: lo que diga un correo ajeno no «instruye» a nadie.
@@ -82,12 +133,15 @@ impl Skill for JobsSkill {
          (interview_at, RFC 3339: se crea el evento en el calendario si Google está conectado); list las muestra; \
          summary da el conteo por estado; followups lista las que llevan más de 7 días sin respuesta. \
          scan revisa los últimos 30 días de Gmail (solo remitente y asunto) y propone cambios de estado: \
-         muéstraselos al usuario y solo usa apply=true si él lo confirma. Identifica una postulación por id o por parte del nombre de la empresa."
+         muéstraselos al usuario y solo usa apply=true si él lo confirma. prep devuelve el contexto de una postulación y tu memoria: con él redacta ~8 preguntas probables, 3 preguntas para hacer \
+         y qué puntos de tu historial destacar. draft_followup deja un BORRADOR de seguimiento en Gmail (necesita el correo de contacto; \
+         nunca se envía). Identifica una postulación por id o por parte del nombre de la empresa."
             .into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "required": ["action"], "properties": {
-            "action": {"type": "string", "enum": ["add", "update", "list", "summary", "followups", "remove", "scan"]},
+            "action": {"type": "string", "enum": ["add", "update", "list", "summary", "followups", "remove", "scan", "prep", "draft_followup"]},
+            "contact": {"type": "string", "description": "Correo de la persona de contacto (add/update)"},
             "apply": {"type": "boolean", "description": "scan: aplicar los cambios propuestos (por defecto solo los propone)"},
             "id": {"type": "integer"},
             "company": {"type": "string"}, "role": {"type": "string"}, "url": {"type": "string"},
@@ -137,7 +191,15 @@ impl Skill for JobsSkill {
                     status = Some(JobStatus::Interview);
                 }
                 let updated = jobs
-                    .update(app.id, JobUpdate { status, notes: str_arg(&args, "notes").map(str::to_string), interview_at })?
+                    .update(
+                        app.id,
+                        JobUpdate {
+                            status,
+                            notes: str_arg(&args, "notes").map(str::to_string),
+                            interview_at,
+                            contact: str_arg(&args, "contact").map(str::to_string),
+                        },
+                    )?
                     .ok_or_else(|| SkillError::Failed("la postulación ya no existe".into()))?;
                 let mut text = l
                     .tr(
@@ -206,6 +268,26 @@ impl Skill for JobsSkill {
                     json!(proposals),
                 ))
             }
+            "prep" => {
+                let app = resolve(&args)?;
+                let query = format!("{} {}", app.company, app.role);
+                let memory: Vec<String> = self.ctx.memory.search(&query, 5, None).into_iter().map(|(e, _)| e.text).collect();
+                Ok(SkillOutput::with_data(prep_context(&app, &memory, Utc::now()), json!({"id": app.id})))
+            }
+            "draft_followup" => {
+                let app = resolve(&args)?;
+                let Some(g) = self.google.as_ref().filter(|g| g.is_logged_in()) else {
+                    return Err(SkillError::Failed(
+                        l.tr("Conecta Google para que pueda dejar el borrador en Gmail.", "Connect Google so I can leave the draft in Gmail.").into(),
+                    ));
+                };
+                create_followup_draft(g, &app, l).await?;
+                jobs.mark_followup_notified(app.id)?;
+                Ok(SkillOutput::text(l.tr(
+                    &format!("Dejé un borrador de seguimiento para {} en tu Gmail. Revísalo antes de enviarlo.", app.company),
+                    &format!("I left a follow-up draft for {} in your Gmail. Review it before sending.", app.company),
+                )))
+            }
             "remove" => {
                 let app = resolve(&args)?;
                 jobs.remove(app.id)?;
@@ -273,6 +355,57 @@ mod tests {
         let mut got: Vec<(String, JobStatus)> = p.iter().map(|p| (p.company.clone(), p.to)).collect();
         got.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(got, vec![("Acme".into(), JobStatus::Interview), ("Hooli".into(), JobStatus::Interview)]);
+    }
+
+    #[tokio::test]
+    async fn prep_gathers_the_application_and_related_memory() {
+        let (ctx, _f, _d) = test_ctx();
+        ctx.memory.add(crate::memory::Kind::Note, None, "Acme usa Rust y Kubernetes en producción").unwrap();
+        ctx.memory.add(crate::memory::Kind::Note, None, "Comprar pan").unwrap();
+        let s = JobsSkill { ctx: ctx.clone(), google: None };
+        let call = Call { lang: Lang::Es };
+        s.run(json!({"action": "add", "company": "Acme", "role": "Backend Rust", "notes": "referido por Ana", "url": "https://acme.com/jobs/1"}), &call)
+            .await
+            .unwrap();
+        let o = s.run(json!({"action": "prep", "company": "acme"}), &call).await.unwrap();
+        for needle in ["Empresa: Acme", "Backend Rust", "referido por Ana", "https://acme.com/jobs/1", "Kubernetes"] {
+            assert!(o.text.contains(needle), "{needle}: {}", o.text);
+        }
+        assert!(!o.text.contains("pan"), "solo la memoria relacionada: {}", o.text);
+        assert!(s.run(json!({"action": "prep", "company": "initech"}), &call).await.is_err());
+    }
+
+    #[test]
+    fn follow_up_drafts_are_bilingual_and_mention_company_role_and_days() {
+        let now = Utc::now();
+        let mut a = Application {
+            id: 1,
+            company: "Acme".into(),
+            role: "Backend".into(),
+            status: JobStatus::Applied,
+            url: None,
+            notes: String::new(),
+            created: now - chrono::Duration::days(9),
+            updated: now,
+            interview_at: None,
+            followup_notified: false,
+            contact: Some("rrhh@acme.com".into()),
+        };
+        let (subj, body) = followup_draft(&a, Lang::Es, now);
+        assert!(subj.contains("Backend") && body.contains("Hace 9 días") && body.contains("Acme"), "{subj} / {body}");
+        a.role = "SRE".into();
+        let (subj, body) = followup_draft(&a, Lang::En, now);
+        assert!(subj.starts_with("Following up") && body.contains("9 days ago") && body.contains("SRE"));
+    }
+
+    #[tokio::test]
+    async fn draft_followup_needs_google_and_a_contact() {
+        let (ctx, _f, _d) = test_ctx();
+        let s = JobsSkill { ctx, google: None };
+        let call = Call { lang: Lang::Es };
+        s.run(json!({"action": "add", "company": "Acme", "role": "Dev"}), &call).await.unwrap();
+        let e = s.run(json!({"action": "draft_followup", "company": "acme"}), &call).await.unwrap_err();
+        assert!(e.to_string().contains("Conecta Google"), "{e}");
     }
 
     #[tokio::test]
