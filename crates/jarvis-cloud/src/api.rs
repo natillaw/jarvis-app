@@ -21,6 +21,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/command", post(command))
         .route("/api/status", get(status))
         .route("/api/export", get(export))
+        .route("/api/capture", post(capture))
         .route("/api/tasks", get(tasks))
         .route("/api/tasks/{id}/done", post(task_done))
         .route("/api/jobs", get(jobs))
@@ -108,6 +109,33 @@ async fn status(State(s): Shared) -> Json<Value> {
         "briefing_time": rt.config.briefing_time.map(|t| t.format("%H:%M").to_string()),
         "skills": rt.agent.registry().names(),
     }))
+}
+
+#[derive(Deserialize)]
+struct CaptureBody {
+    image: Option<String>,
+    hint: Option<String>,
+}
+
+/// Foto → postulación guardada, gasto o nota. El modelo solo devuelve JSON; el código decide qué se crea.
+async fn capture(State(s): Shared, Json(b): Json<CaptureBody>) -> Response {
+    use jarvis_core::error::SkillError;
+    let Some(rt) = &s.runtime else { return no_runtime() };
+    let Some(image) = b.image.as_deref().filter(|i| !i.is_empty()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Falta 'image'"}))).into_response();
+    };
+    match jarvis_core::capture::capture_image(&rt.ctx, image, b.hint.as_deref().unwrap_or("")).await {
+        Ok(c) => Json(c).into_response(),
+        Err(e @ SkillError::Invalid(_)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
+        Err(e @ SkillError::NotConfigured(_)) => {
+            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": format!("Falta configurar {}", e.to_string().trim_start_matches("no configurado: "))})))
+                .into_response()
+        }
+        Err(e) => {
+            tracing::warn!("captura: {e}");
+            (StatusCode::BAD_GATEWAY, Json(json!({"error": "No pude analizar la foto"}))).into_response()
+        }
+    }
 }
 
 /// Todos tus datos del servidor en un JSON (copia de seguridad y portabilidad). No incluye tokens de Google/Spotify.

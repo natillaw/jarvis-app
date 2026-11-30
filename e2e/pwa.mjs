@@ -42,6 +42,11 @@ await page.waitForFunction(() => document.querySelectorAll('.msg.me').length ===
 await page.waitForTimeout(300);
 assert.equal(await page.evaluate(() => Boolean(window.__xss)), false, 'XSS ejecutado');
 
+// 4b. Foto: la imagen se reduce en el navegador y viaja al servidor (sin modelo de visión configurado, avisa qué falta)
+const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==', 'base64');
+await page.setInputFiles('#photo', { name: 'oferta.png', mimeType: 'image/png', buffer: PNG_1X1 });
+await page.waitForFunction(() => [...document.querySelectorAll('.msg.err')].some((m) => m.textContent.includes('modelo con visión')), null, { timeout: 15000 });
+
 // 5. Pestañas y estado
 if (SHOT) await page.screenshot({ path: `${SHOT}/pwa-chat.png` });
 for (const tab of ['tasks', 'jobs', 'settings']) {

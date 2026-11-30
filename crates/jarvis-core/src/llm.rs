@@ -24,6 +24,17 @@ pub struct ToolCall {
     pub arguments: Value,
 }
 
+/// Tipo de una imagen en base64 según sus primeros bytes (las capturas de pantalla son PNG; las fotos, JPEG).
+pub fn image_mime(b64: &str) -> &'static str {
+    if b64.starts_with("/9j/") {
+        "image/jpeg"
+    } else if b64.starts_with("UklGR") {
+        "image/webp"
+    } else {
+        "image/png"
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatMessage {
     pub role: Role,
@@ -155,7 +166,7 @@ impl OpenAiCompatible {
             Role::User if !m.images.is_empty() => {
                 let mut parts = vec![json!({"type": "text", "text": m.content})];
                 for img in &m.images {
-                    parts.push(json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{img}")}}));
+                    parts.push(json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{img}", image_mime(img))}}));
                 }
                 json!({"role": "user", "content": parts})
             }
@@ -284,7 +295,7 @@ impl Gemini {
                 Role::User => {
                     let mut parts = vec![json!({"text": m.content})];
                     for img in &m.images {
-                        parts.push(json!({"inlineData": {"mimeType": "image/png", "data": img}}));
+                        parts.push(json!({"inlineData": {"mimeType": image_mime(img), "data": img}}));
                     }
                     out.push(json!({"role": "user", "parts": parts}));
                 }
@@ -504,6 +515,14 @@ mod tests {
         assert_eq!(sent["tools"][0]["function"]["name"], "get_time");
         assert_eq!(sent["tool_choice"], "auto");
         assert_eq!(sent["reasoning_effort"], "low");
+    }
+
+    #[test]
+    fn image_types_are_detected_from_the_base64_header() {
+        assert_eq!(image_mime("/9j/4AAQSkZJRg"), "image/jpeg");
+        assert_eq!(image_mime("iVBORw0KGgo"), "image/png");
+        assert_eq!(image_mime("UklGRiQAAABXRUJQ"), "image/webp");
+        assert_eq!(image_mime("lo que sea"), "image/png");
     }
 
     #[tokio::test]

@@ -22,6 +22,7 @@ input[type=text], input[type=password], #msg { flex:1; min-width:0; background:#
 button { background:#031a22; color:var(--arc); border:1px solid var(--line); border-radius:8px; padding:.7rem .9rem; font:inherit; cursor:pointer; min-height:44px; min-width:44px; }
 button:active { background:rgba(0,200,255,.2); }
 button.ghost { color:#9ab; border-color:#345; }
+#cam { padding:.7rem .7rem; }
 #mic.rec { background:var(--warn); color:#000; border-color:var(--warn); }
 nav { display:grid; grid-template-columns:repeat(4,1fr); border-top:1px solid var(--line); }
 nav button { border:0; border-radius:0; background:transparent; color:#7ab; padding:.9rem .2rem; }

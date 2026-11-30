@@ -229,6 +229,43 @@ async fn pc_commands_are_relayed_when_the_pc_is_on_and_explained_when_it_is_off(
 }
 
 #[tokio::test]
+async fn a_photo_becomes_a_saved_job_through_the_api() {
+    use base64::Engine;
+    let groq = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(completion(r#"{"kind":"job","company":"Hooli","role":"Rust Engineer"}"#, None)))
+        .mount(&groq)
+        .await;
+    let s = start(Some(&groq.uri())).await;
+    let jpeg = base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F']);
+    assert_eq!(s.http.post(s.url("/api/capture")).json(&json!({"image": jpeg})).send().await.unwrap().status(), 401);
+    let r: Value =
+        s.post("/api/capture").json(&json!({"image": format!("data:image/jpeg;base64,{jpeg}"), "hint": "oferta"})).send().await.unwrap().json().await.unwrap();
+    assert_eq!((r["kind"].as_str(), r["id"].as_u64()), (Some("job"), Some(1)), "{r}");
+    let jobs: Value = s.get("/api/jobs").send().await.unwrap().json().await.unwrap();
+    assert_eq!((jobs["applications"][0]["company"].as_str(), jobs["applications"][0]["status"].as_str()), (Some("Hooli"), Some("saved")));
+    assert_eq!(jobs["counts"]["saved"], 1);
+    // entradas inválidas
+    assert_eq!(s.post("/api/capture").json(&json!({})).send().await.unwrap().status(), 400);
+    assert_eq!(s.post("/api/capture").json(&json!({"image": "bm8gZXMgdW5hIGltYWdlbg=="})).send().await.unwrap().status(), 400);
+    // una imagen de ~1,9 MB en base64 cabe en el límite de la petición (pero no en el de bytes decodificados)
+    let big = "A".repeat(2_000_000);
+    assert_eq!(s.post("/api/capture").json(&json!({"image": big})).send().await.unwrap().status(), 400);
+    // el límite global de cuerpo sigue protegiendo el resto
+    assert_eq!(s.post("/api/command").body(vec![b'x'; 3_000_000]).header("content-type", "application/json").send().await.unwrap().status(), 413);
+}
+
+#[tokio::test]
+async fn without_a_vision_model_the_capture_says_what_is_missing() {
+    use base64::Engine;
+    let s = start(None).await;
+    let jpeg = base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F']);
+    let r = s.post("/api/capture").json(&json!({"image": jpeg})).send().await.unwrap();
+    assert_eq!(r.status(), 503);
+    assert!(r.json::<Value>().await.unwrap()["error"].as_str().unwrap().contains("modelo con visión"));
+}
+
+#[tokio::test]
 async fn export_downloads_everything_except_secrets() {
     let s = start(None).await;
     s.rt.ctx.tasks.add("llamar al banco", None).unwrap();

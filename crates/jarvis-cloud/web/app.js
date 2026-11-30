@@ -2,7 +2,7 @@
 // Todo el contenido dinámico se inserta con textContent (nunca como HTML): lo que dicen los correos o la web no ejecuta código.
 const $ = (id) => document.getElementById(id);
 const KEY = 'jarvis.token';
-const STATUS_ES = { applied: 'Enviada', screening: 'En filtro', interview: 'Entrevista', offer: 'Oferta', rejected: 'Rechazo', withdrawn: 'Retirada' };
+const STATUS_ES = { saved: 'Guardada', applied: 'Enviada', screening: 'En filtro', interview: 'Entrevista', offer: 'Oferta', rejected: 'Rechazo', withdrawn: 'Retirada' };
 let token = '';
 try { token = localStorage.getItem(KEY) || ''; } catch (_) { /* almacenamiento bloqueado: se pedirá el token cada vez */ }
 
@@ -96,6 +96,29 @@ if (!SR) {
     rec.start();
   });
 }
+
+// ── Foto: oferta, recibo o nota ──
+async function downscale(file, max = 1280) {
+  const bmp = await createImageBitmap(file).catch(() => { throw new Error('No pude leer esa imagen'); });
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.8);
+}
+$('cam').addEventListener('click', () => $('photo').click());
+$('photo').addEventListener('change', async () => {
+  const file = $('photo').files[0];
+  $('photo').value = '';
+  if (!file || busy) return;
+  busy = true;
+  bubble('📷 ' + file.name.slice(0, 40), 'me');
+  const wait = bubble('Mirando la foto…');
+  try {
+    const r = await api('/api/capture', { method: 'POST', body: JSON.stringify({ image: await downscale(file), hint: $('msg').value }) });
+    wait.textContent = r.summary;
+    if (r.kind === 'job') loadJobs();
+  } catch (e) { wait.textContent = e.message; wait.classList.add('err'); } finally { busy = false; }
+});
 
 // ── Tareas ──
 async function loadTasks() {

@@ -117,7 +117,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(api::oauth_routes())
         .merge(api::action_routes())
         .merge(protected)
-        .layer(RequestBodyLimitLayer::new(256 * 1024))
+        .layer(RequestBodyLimitLayer::new(2_300_000))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
         .with_state(state)

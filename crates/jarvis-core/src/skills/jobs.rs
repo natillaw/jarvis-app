@@ -94,13 +94,14 @@ pub struct Proposal {
 /// Un estado final (oferta, rechazo, retirada) no se pisa, y no se «retrocede».
 pub fn propose(apps: &[Application], mails: &[MailItem]) -> Vec<Proposal> {
     let rank = |s: JobStatus| match s {
-        JobStatus::Applied => 0,
-        JobStatus::Screening => 1,
-        JobStatus::Interview => 2,
-        JobStatus::Offer | JobStatus::Rejected | JobStatus::Withdrawn => 3,
+        JobStatus::Saved => 0,
+        JobStatus::Applied => 1,
+        JobStatus::Screening => 2,
+        JobStatus::Interview => 3,
+        JobStatus::Offer | JobStatus::Rejected | JobStatus::Withdrawn => 4,
     };
     let mut out: Vec<Proposal> = vec![];
-    for a in apps.iter().filter(|a| rank(a.status) < 3 && a.company.trim().chars().count() >= 3) {
+    for a in apps.iter().filter(|a| rank(a.status) < 4 && a.company.trim().chars().count() >= 3) {
         let name = a.company.trim().to_lowercase();
         // El correo más reciente va primero en Gmail: el primero que coincide y avanza manda.
         let hit = mails

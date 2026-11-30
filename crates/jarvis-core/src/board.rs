@@ -155,6 +155,8 @@ impl TaskBoard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
+    /// Oferta guardada que aún no has enviado (p. ej. capturada con una foto).
+    Saved,
     Applied,
     Screening,
     Interview,
@@ -164,10 +166,11 @@ pub enum JobStatus {
 }
 
 impl JobStatus {
-    pub const ALL: [&'static str; 6] = ["applied", "screening", "interview", "offer", "rejected", "withdrawn"];
+    pub const ALL: [&'static str; 7] = ["saved", "applied", "screening", "interview", "offer", "rejected", "withdrawn"];
 
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s.trim().to_lowercase().as_str() {
+            "saved" | "guardada" | "guardado" | "interesada" => Self::Saved,
             "applied" | "enviada" | "postulado" => Self::Applied,
             "screening" | "filtro" => Self::Screening,
             "interview" | "entrevista" => Self::Interview,
@@ -180,6 +183,7 @@ impl JobStatus {
 
     pub fn label_es(self) -> &'static str {
         match self {
+            Self::Saved => "guardada",
             Self::Applied => "enviada",
             Self::Screening => "en filtro",
             Self::Interview => "entrevista",
@@ -354,7 +358,7 @@ impl JobBoard {
     /// Conteo por estado (para el tablero).
     pub fn counts(&self) -> Vec<(JobStatus, usize)> {
         let all = self.list(None);
-        [JobStatus::Applied, JobStatus::Screening, JobStatus::Interview, JobStatus::Offer, JobStatus::Rejected, JobStatus::Withdrawn]
+        [JobStatus::Saved, JobStatus::Applied, JobStatus::Screening, JobStatus::Interview, JobStatus::Offer, JobStatus::Rejected, JobStatus::Withdrawn]
             .into_iter()
             .map(|s| (s, all.iter().filter(|a| a.status == s).count()))
             .collect()

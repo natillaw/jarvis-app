@@ -1,6 +1,7 @@
 //! Núcleo de JARVIS: LLM con tool-calling, habilidades, memoria, temporizadores y métricas.
 pub mod agent;
 pub mod board;
+pub mod capture;
 pub mod config;
 pub mod error;
 pub mod events;
