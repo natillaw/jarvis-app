@@ -20,6 +20,9 @@ pub struct Task {
     /// Veces que se completó (racha de un hábito).
     #[serde(default)]
     pub completions: u32,
+    /// Temporizador que dispara su recordatorio (para ofrecer «Hecha» o «Posponer» desde la notificación).
+    #[serde(default)]
+    pub timer_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +70,7 @@ impl TaskBoard {
     pub fn add_repeating(&self, text: &str, remind_at: Option<DateTime<Utc>>, repeat: Option<Repeat>) -> std::io::Result<Task> {
         self.store.update(|d| {
             d.next_id += 1;
-            let t = Task { id: d.next_id, text: text.trim().to_string(), created: Utc::now(), remind_at, done: false, repeat, completions: 0 };
+            let t = Task { id: d.next_id, text: text.trim().to_string(), created: Utc::now(), remind_at, done: false, repeat, completions: 0, timer_id: None };
             d.tasks.push(t.clone());
             t
         })
@@ -111,12 +114,31 @@ impl TaskBoard {
                     done: false,
                     repeat: done.repeat,
                     completions: done.completions,
+                    timer_id: None,
                 };
                 d.tasks.push(n.clone());
                 n
             });
             Some((done, next))
         })
+    }
+
+    pub fn get(&self, id: u64) -> Option<Task> {
+        self.store.read(|d| d.tasks.iter().find(|t| t.id == id).cloned())
+    }
+
+    /// Asocia la tarea con el temporizador que dispara su recordatorio (y la hora de ese aviso).
+    pub fn set_reminder(&self, id: u64, at: DateTime<Utc>, timer_id: u64) -> std::io::Result<()> {
+        self.store.update(|d| {
+            if let Some(t) = d.tasks.iter_mut().find(|t| t.id == id) {
+                t.remind_at = Some(at);
+                t.timer_id = Some(timer_id);
+            }
+        })
+    }
+
+    pub fn find_by_timer(&self, timer_id: u64) -> Option<Task> {
+        self.store.read(|d| d.tasks.iter().find(|t| t.timer_id == Some(timer_id) && !t.done).cloned())
     }
 
     pub fn remove(&self, id: u64) -> std::io::Result<bool> {

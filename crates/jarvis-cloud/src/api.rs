@@ -28,6 +28,52 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/google/url", get(google_url))
 }
 
+/// Botones de las notificaciones (`/a/{kind}/{id}/{exp}/{firma}`): sin Bearer, los autoriza la firma HMAC. Cada intento con
+/// firma inválida cuenta para el bloqueo por IP.
+pub fn action_routes() -> Router<Arc<AppState>> {
+    Router::new().route("/a/{kind}/{id}/{exp}/{sig}", post(action))
+}
+
+async fn action(
+    State(s): Shared,
+    crate::app::ConnectInfoOpt(ip): crate::app::ConnectInfoOpt,
+    Path((kind, id, exp, sig)): Path<(String, String, i64, String)>,
+) -> Response {
+    if ip.is_some_and(|ip| s.limiter.is_blocked(ip)) {
+        return (StatusCode::TOO_MANY_REQUESTS, "Demasiados intentos").into_response();
+    }
+    if !crate::actions::verify(&s.auth_token, &kind, &id, exp, &sig) {
+        if let Some(ip) = ip {
+            s.limiter.record_failure(ip);
+        }
+        return (StatusCode::FORBIDDEN, "Enlace no válido").into_response();
+    }
+    if exp < chrono::Utc::now().timestamp() {
+        return (StatusCode::GONE, "Este botón caducó").into_response();
+    }
+    let Some(rt) = &s.runtime else { return no_runtime() };
+    let text = match (kind.as_str(), id.parse::<u64>()) {
+        ("done", Ok(n)) => match jarvis_core::skills::tasks::complete_and_reschedule(&rt.ctx, n) {
+            Ok(Some((t, Some(_)))) => format!("Hecho. Racha: {}", t.completions),
+            Ok(Some(_)) => "Hecho".to_string(),
+            Ok(None) => "Esa tarea ya no existe".to_string(),
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        },
+        ("snooze", Ok(n)) => match jarvis_core::skills::tasks::snooze(&rt.ctx, n, 3600) {
+            Ok(Some(_)) => "Pospuesto 1 hora".to_string(),
+            Ok(None) => "Esa tarea ya está hecha o no existe".to_string(),
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        },
+        ("job", Ok(n)) => match rt.ctx.jobs.update(n, JobUpdate { notes: Some("seguimiento enviado".into()), ..Default::default() }) {
+            Ok(Some(_)) => "Anotado: reinicié el contador de 7 días".to_string(),
+            Ok(None) => "Esa postulación ya no existe".to_string(),
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        },
+        _ => return (StatusCode::NOT_FOUND, "Acción desconocida").into_response(),
+    };
+    text.into_response()
+}
+
 /// El callback lo abre Google, que no puede mandar nuestro Bearer: lo protege el `state` aleatorio y PKCE.
 pub fn oauth_routes() -> Router<Arc<AppState>> {
     Router::new().route("/google/callback", get(google_callback))

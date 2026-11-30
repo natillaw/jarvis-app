@@ -7,6 +7,8 @@ pub struct CloudConfig {
     pub user_id: String,
     pub database_url: Option<String>,
     pub database_ssl: bool,
+    /// URL pública del servidor (para los botones de las notificaciones y el login de Google).
+    pub public_url: Option<String>,
     pub core: CoreConfig,
 }
 
@@ -38,6 +40,12 @@ impl CloudConfig {
             user_id: g("JARVIS_USER_ID").unwrap_or_else(|| "default".into()),
             database_url: g("DATABASE_URL"),
             database_ssl: g("DATABASE_SSL").as_deref() != Some("false"),
+            // Render define RENDER_EXTERNAL_URL solo; Fly se deduce del nombre de la app.
+            public_url: g("JARVIS_PUBLIC_URL")
+                .or_else(|| g("RENDER_EXTERNAL_URL"))
+                .or_else(|| g("FLY_APP_NAME").map(|n| format!("https://{n}.fly.dev")))
+                .map(|u| u.trim_end_matches('/').to_string())
+                .filter(|u| u.starts_with("https://") || u.starts_with("http://")),
             core,
         })
     }
@@ -78,6 +86,21 @@ mod tests {
         let key = "k".repeat(40);
         assert!(with(&[("JARVIS_SECRET_KEY", &key)]).unwrap_err().contains("GOOGLE_REDIRECT_URI"));
         assert!(with(&[("JARVIS_SECRET_KEY", &key), ("GOOGLE_REDIRECT_URI", "https://j.example.com/google/callback")]).is_ok());
+    }
+
+    #[test]
+    fn the_public_url_comes_from_the_host_or_an_explicit_setting() {
+        let t = "a".repeat(32);
+        let base = |extra: &[(&str, &str)]| {
+            let mut v = vec![("AUTH_TOKEN", t.as_str())];
+            v.extend_from_slice(extra);
+            cfg(&v).unwrap().public_url
+        };
+        assert_eq!(base(&[]), None);
+        assert_eq!(base(&[("RENDER_EXTERNAL_URL", "https://jarvis.onrender.com/")]).as_deref(), Some("https://jarvis.onrender.com"));
+        assert_eq!(base(&[("FLY_APP_NAME", "mi-jarvis")]).as_deref(), Some("https://mi-jarvis.fly.dev"));
+        assert_eq!(base(&[("JARVIS_PUBLIC_URL", "https://x.example.com"), ("FLY_APP_NAME", "otra")]).as_deref(), Some("https://x.example.com"));
+        assert_eq!(base(&[("JARVIS_PUBLIC_URL", "javascript:alert(1)")]), None, "solo http(s)");
     }
 
     #[test]

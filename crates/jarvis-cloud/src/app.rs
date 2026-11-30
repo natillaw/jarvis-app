@@ -100,6 +100,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/ws", get(root))
         .merge(pwa::routes())
         .merge(api::oauth_routes())
+        .merge(api::action_routes())
         .merge(protected)
         .layer(RequestBodyLimitLayer::new(256 * 1024))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))

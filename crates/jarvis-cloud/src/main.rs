@@ -70,8 +70,25 @@ async fn main() {
         background.extend(rt.start_background());
         if let Some(n) = &cfg.core.ntfy {
             let ntfy = Arc::new(Ntfy::new(n.clone(), reqwest::Client::new()));
-            background.push(ntfy.clone().spawn_forwarder(&rt.events));
-            background.push(notify::spawn_followup_watcher(rt.ctx.jobs.clone(), ntfy, rt.integrations.google.clone(), Duration::from_secs(3600)));
+            let actions = jarvis_cloud::actions::builder(cfg.public_url.clone(), cfg.auth_token.clone());
+            if actions.is_none() {
+                tracing::warn!("sin URL pública (JARVIS_PUBLIC_URL) los avisos no llevarán botones");
+            }
+            let opts = notify::ForwardOpts {
+                tasks: rt.ctx.tasks.clone(),
+                actions: actions.clone(),
+                clock: notify::local_clock(),
+                flush_every: Duration::from_secs(60),
+            };
+            background.push(ntfy.clone().spawn_forwarder(&rt.events, opts));
+            background.push(notify::spawn_followup_watcher(
+                rt.ctx.jobs.clone(),
+                ntfy,
+                rt.integrations.google.clone(),
+                actions,
+                notify::local_clock(),
+                Duration::from_secs(3600),
+            ));
             tracing::info!("avisos push activados (ntfy)");
         } else {
             tracing::warn!("NTFY_TOPIC no configurado: los recordatorios no llegarán al teléfono");

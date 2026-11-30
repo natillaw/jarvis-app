@@ -244,6 +244,63 @@ async fn export_downloads_everything_except_secrets() {
     assert!(!v.to_string().contains("refresh_token"));
 }
 
+fn button(kind: &str, id: u64, ttl_secs: i64) -> String {
+    let exp = chrono::Utc::now().timestamp() + ttl_secs;
+    format!("/a/{kind}/{id}/{exp}/{}", jarvis_cloud::actions::sign(TOKEN, kind, &id.to_string(), exp))
+}
+
+#[tokio::test]
+async fn notification_buttons_act_only_with_a_valid_signature_and_never_need_the_token() {
+    let s = start(None).await;
+    let ctx = &s.rt.ctx;
+    let task = ctx.tasks.add("llamar al banco", None).unwrap();
+    jarvis_core::skills::tasks::schedule_reminder(ctx, &task, chrono::Utc::now() + chrono::Duration::minutes(1)).unwrap();
+    let before = ctx.tasks.get(task.id).unwrap().timer_id;
+
+    // posponer: nuevo temporizador a +1 h, sin enviar ningún Bearer
+    let r = s.http.post(s.url(&button("snooze", task.id, 3600))).send().await.unwrap();
+    assert_eq!((r.status().as_u16(), r.text().await.unwrap().as_str()), (200, "Pospuesto 1 hora"));
+    let t = ctx.tasks.get(task.id).unwrap();
+    assert_ne!(t.timer_id, before);
+    assert!(t.remind_at.unwrap() > chrono::Utc::now() + chrono::Duration::minutes(59));
+    assert_eq!(ctx.timers.list().len(), 1);
+
+    // la firma de «posponer» no sirve para «hecha», ni para otra tarea
+    let sig_of_snooze = button("snooze", task.id, 3600);
+    let forged = sig_of_snooze.replacen("/snooze/", "/done/", 1);
+    assert_eq!(s.http.post(s.url(&forged)).send().await.unwrap().status(), 403);
+    assert!(!ctx.tasks.get(task.id).unwrap().done);
+    let other = sig_of_snooze.replacen(&format!("/{}/", task.id), "/99/", 1);
+    assert_eq!(s.http.post(s.url(&other)).send().await.unwrap().status(), 403);
+
+    // caducado (firma correcta pero vencida)
+    assert_eq!(s.http.post(s.url(&button("done", task.id, -10))).send().await.unwrap().status(), 410);
+    assert!(!ctx.tasks.get(task.id).unwrap().done);
+
+    // hecha
+    let r = s.http.post(s.url(&button("done", task.id, 3600))).send().await.unwrap();
+    assert_eq!((r.status().as_u16(), r.text().await.unwrap().as_str()), (200, "Hecho"));
+    assert!(ctx.tasks.get(task.id).unwrap().done);
+    // repetir no rompe nada
+    assert_eq!(s.http.post(s.url(&button("snooze", task.id, 3600))).send().await.unwrap().text().await.unwrap(), "Esa tarea ya está hecha o no existe");
+
+    // seguimiento: «Ya respondí» reinicia el contador de 7 días
+    let a = ctx.jobs.add("Acme", "Dev", jarvis_core::board::JobStatus::Applied, None, "").unwrap();
+    assert_eq!(s.http.post(s.url(&button("job", a.id, 3600))).send().await.unwrap().status(), 200);
+    assert!(ctx.jobs.get(a.id).unwrap().notes.contains("seguimiento enviado"));
+    // GET no ejecuta nada (las vistas previas de enlaces no deben actuar)
+    assert_eq!(s.http.get(s.url(&button("done", task.id, 3600))).send().await.unwrap().status(), 405);
+}
+
+#[tokio::test]
+async fn forged_buttons_get_the_ip_blocked_like_a_token_guess() {
+    let s = start(None).await;
+    for i in 0..10 {
+        assert_eq!(s.http.post(s.url(&format!("/a/done/1/9999999999/{i:064}"))).send().await.unwrap().status(), 403);
+    }
+    assert_eq!(s.http.post(s.url(&button("done", 1, 3600))).send().await.unwrap().status(), 429);
+}
+
 #[tokio::test]
 async fn google_login_url_is_only_offered_when_configured() {
     let s = start(None).await;

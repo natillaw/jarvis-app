@@ -2768,6 +2768,7 @@ dependencies = [
  "chrono",
  "dotenvy",
  "futures-util",
+ "hmac",
  "http-body-util",
  "jarvis-core",
  "reqwest",

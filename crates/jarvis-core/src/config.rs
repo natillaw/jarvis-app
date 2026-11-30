@@ -37,6 +37,36 @@ pub struct NtfyConfig {
     pub url: String,
     pub topic: String,
     pub token: Option<String>,
+    /// Horario de «no molestar»: los avisos no urgentes esperan a que termine.
+    pub quiet: Option<QuietHours>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuietHours {
+    pub start: NaiveTime,
+    pub end: NaiveTime,
+}
+
+impl QuietHours {
+    /// «22:00-07:00» (puede cruzar la medianoche).
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let bad = || "NTFY_QUIET debe ser HH:MM-HH:MM, por ejemplo 22:00-07:00".to_string();
+        let (a, b) = s.trim().split_once('-').ok_or_else(bad)?;
+        let p = |x: &str| NaiveTime::parse_from_str(x.trim(), "%H:%M").map_err(|_| bad());
+        let (start, end) = (p(a)?, p(b)?);
+        if start == end {
+            return Err(bad());
+        }
+        Ok(Self { start, end })
+    }
+
+    pub fn contains(&self, t: NaiveTime) -> bool {
+        if self.start < self.end {
+            t >= self.start && t < self.end
+        } else {
+            t >= self.start || t < self.end
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -157,7 +187,12 @@ impl Config {
                 if topic.len() < 12 || !topic.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                     return Err("NTFY_TOPIC debe tener ≥ 12 caracteres alfanuméricos (o - _) y ser difícil de adivinar".into());
                 }
-                Some(NtfyConfig { url: g("NTFY_URL").unwrap_or_else(|| "https://ntfy.sh".into()).trim_end_matches('/').into(), topic, token: g("NTFY_TOKEN") })
+                Some(NtfyConfig {
+                    url: g("NTFY_URL").unwrap_or_else(|| "https://ntfy.sh".into()).trim_end_matches('/').into(),
+                    topic,
+                    token: g("NTFY_TOKEN"),
+                    quiet: g("NTFY_QUIET").map(|q| QuietHours::parse(&q)).transpose()?,
+                })
             }
             None => None,
         };
@@ -231,6 +266,22 @@ mod tests {
         assert_eq!((n.url.as_str(), n.topic.as_str()), ("https://ntfy.example.com", "jarvis-4f9a1c2b7e"));
         assert!(cfg(&[("JARVIS_SECRET_KEY", "corta")]).is_err());
         assert!(cfg(&[("JARVIS_SECRET_KEY", &"k".repeat(40))]).unwrap().secret_key.is_some());
+    }
+
+    #[test]
+    fn quiet_hours_cross_midnight_and_reject_garbage() {
+        let q = QuietHours::parse("22:00-07:00").unwrap();
+        let t = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        assert!(q.contains(t(23, 0)) && q.contains(t(3, 0)) && q.contains(t(22, 0)) && q.contains(t(6, 59)));
+        assert!(!q.contains(t(7, 0)) && !q.contains(t(12, 0)) && !q.contains(t(21, 59)));
+        let day = QuietHours::parse("13:00-15:00").unwrap();
+        assert!(day.contains(t(14, 0)) && !day.contains(t(15, 0)) && !day.contains(t(12, 0)));
+        for bad in ["", "22:00", "25:00-07:00", "10:00-10:00", "a-b"] {
+            assert!(QuietHours::parse(bad).is_err(), "{bad}");
+        }
+        let c = cfg(&[("NTFY_TOPIC", "jarvis-4f9a1c2b7e"), ("NTFY_QUIET", "23:00-06:30")]).unwrap();
+        assert!(c.ntfy.unwrap().quiet.is_some());
+        assert!(cfg(&[("NTFY_TOPIC", "jarvis-4f9a1c2b7e"), ("NTFY_QUIET", "x")]).is_err());
     }
 
     #[test]

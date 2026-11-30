@@ -1,5 +1,6 @@
 //! JARVIS Cloud: chat con memoria compartida, streaming y relé de órdenes hacia el agente del PC.
 
+pub mod actions;
 pub mod api;
 pub mod app;
 pub mod chat;
