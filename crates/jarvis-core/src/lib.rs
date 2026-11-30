@@ -6,6 +6,7 @@ pub mod error;
 pub mod events;
 pub mod fast;
 pub mod lang;
+pub mod life;
 pub mod llm;
 pub mod memory;
 pub mod metrics;

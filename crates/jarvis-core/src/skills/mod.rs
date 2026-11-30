@@ -5,6 +5,7 @@ use crate::board::{JobBoard, TaskBoard};
 use crate::config::Config;
 use crate::error::SkillError;
 use crate::lang::Lang;
+use crate::life::{ExpenseBoard, GoalBoard, TopicBoard};
 use crate::llm::{LlmProvider, ToolSpec};
 use crate::memory::MemoryStore;
 use crate::metrics::Metrics;
@@ -19,11 +20,14 @@ pub mod briefing;
 pub mod clipboard;
 pub mod code;
 pub mod dictation;
+pub mod expenses;
 pub mod files;
+pub mod goals;
 pub mod google;
 pub mod home_assistant;
 pub mod jobs;
 pub mod memory_skill;
+pub mod news;
 pub mod plugins;
 pub mod spotify;
 pub mod steam;
@@ -97,6 +101,9 @@ pub struct SkillContext {
     pub dictation: Arc<dictation::DictationState>,
     pub tasks: Arc<TaskBoard>,
     pub jobs: Arc<JobBoard>,
+    pub expenses: Arc<ExpenseBoard>,
+    pub goals: Arc<GoalBoard>,
+    pub topics: Arc<TopicBoard>,
 }
 
 /// Dónde corre el asistente: en el PC (todas las habilidades) o en un servidor sin pantalla ni teclado,
@@ -182,6 +189,9 @@ pub fn registry_for(ctx: &Arc<SkillContext>, integrations: &Integrations, profil
     r.register(Arc::new(web::WebSearch(ctx.clone())));
     r.register(Arc::new(tasks::TasksSkill(ctx.clone())));
     r.register(Arc::new(jobs::JobsSkill { ctx: ctx.clone(), google: integrations.google.clone() }));
+    r.register(Arc::new(expenses::ExpensesSkill(ctx.clone())));
+    r.register(Arc::new(goals::GoalsSkill(ctx.clone())));
+    r.register(Arc::new(news::NewsSkill(ctx.clone())));
     if desktop {
         r.register(Arc::new(apps::OpenApp::new(ctx.clone())));
         r.register(Arc::new(system::Volume(ctx.clone())));

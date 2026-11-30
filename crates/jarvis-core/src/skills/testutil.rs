@@ -22,6 +22,9 @@ pub fn test_ctx_with(tweak: impl FnOnce(&mut Config)) -> (Arc<SkillContext>, Fak
         dictation: Arc::new(dictation::DictationState::default()),
         tasks: Arc::new(crate::board::TaskBoard::open(dir.path().join("tasks.json")).unwrap()),
         jobs: Arc::new(crate::board::JobBoard::open(dir.path().join("jobs.json")).unwrap()),
+        expenses: Arc::new(crate::life::ExpenseBoard::open(dir.path().join("expenses.json")).unwrap()),
+        goals: Arc::new(crate::life::GoalBoard::open(dir.path().join("goals.json")).unwrap()),
+        topics: Arc::new(crate::life::TopicBoard::open(dir.path().join("topics.json")).unwrap()),
         config: Arc::new(config),
     });
     (ctx, fake, dir)

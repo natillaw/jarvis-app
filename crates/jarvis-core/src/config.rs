@@ -110,6 +110,9 @@ pub struct Config {
     pub plugins_dir: PathBuf,
     pub open_meteo_url: String,
     pub open_meteo_geo_url: String,
+    /// Símbolo de moneda para los gastos (`JARVIS_CURRENCY`, por defecto «$»).
+    pub currency: String,
+    pub news_url: String,
 }
 
 fn non_empty(v: Option<String>) -> Option<String> {
@@ -228,6 +231,8 @@ impl Config {
             tts_voice_en: g("TTS_VOICE_EN").unwrap_or_else(|| "en-US-GuyNeural".into()),
             open_meteo_url: "https://api.open-meteo.com/v1".into(),
             open_meteo_geo_url: "https://geocoding-api.open-meteo.com/v1".into(),
+            currency: g("JARVIS_CURRENCY").map(|c| c.chars().take(4).collect()).unwrap_or_else(|| "$".into()),
+            news_url: "https://news.google.com".into(),
         })
     }
 

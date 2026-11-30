@@ -79,6 +79,33 @@ pub async fn build_briefing(ctx: &SkillContext, google: Option<&GoogleClient>, l
                 .to_string(),
         );
     }
+    if let Ok(views) = ctx.goals.refresh(now.date_naive(), &ctx.jobs) {
+        if let Some(line) = crate::life::goals_line(&views) {
+            parts.push(line);
+        }
+    }
+    if let Some(line) = crate::life::weekly_expense_line(&ctx.expenses, now.date_naive(), &ctx.config.currency) {
+        parts.push(line);
+    }
+    let topics: Vec<String> = ctx.topics.list().into_iter().take(3).collect();
+    if !topics.is_empty() {
+        // En paralelo y con tope de tiempo: unas noticias lentas no retrasan el resumen.
+        let fetched = futures_util::future::join_all(topics.iter().map(|t| async move {
+            let h = tokio::time::timeout(std::time::Duration::from_secs(6), super::news::headlines(ctx, t, 2)).await;
+            (t, h)
+        }))
+        .await;
+        let lines: Vec<String> = fetched
+            .into_iter()
+            .filter_map(|(t, h)| match h {
+                Ok(Ok(h)) if !h.is_empty() => Some(format!("{t}: {}", h.join(" · "))),
+                _ => None,
+            })
+            .collect();
+        if !lines.is_empty() {
+            parts.push(lang.tr(&format!("Noticias: {}.", lines.join(" | ")), &format!("News: {}.", lines.join(" | "))).to_string());
+        }
+    }
     let notes = ctx.memory.list(Some(Kind::Note), 3);
     if !notes.is_empty() {
         let list: Vec<&str> = notes.iter().map(|n| n.text.as_str()).collect();
@@ -140,6 +167,33 @@ mod tests {
         assert!(text.contains("Pendientes: llamar al banco."), "{text}");
         assert!(!text.contains("Sin respuesta"), "{text}");
         assert_eq!(ctx.jobs.due_followups(Utc::now() + ChronoDuration::days(8), 7)[0].id, a.id);
+    }
+
+    #[tokio::test]
+    async fn includes_goals_and_headlines_for_followed_topics_and_survives_a_dead_news_service() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rss/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                "<rss><item><title>Titular uno - A</title></item><item><title>Titular dos - B</title></item><item><title>Tres</title></item></rss>",
+            ))
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let (ctx, _f, _d) = test_ctx_with(move |c| c.news_url = uri);
+        ctx.topics.add("Rust").unwrap();
+        ctx.goals.add("correr", 3, crate::life::Period::Week, crate::life::Metric::Manual, Local::now().date_naive()).unwrap();
+        let text = build_briefing(&ctx, None, Lang::Es).await;
+        assert!(text.contains("Metas: correr 0/3 (esta semana)."), "{text}");
+        assert!(text.contains("Noticias: Rust: Titular uno - A · Titular dos - B."), "{text}");
+        assert!(!text.contains("Tres"), "solo 2 titulares por tema: {text}");
+
+        let (ctx2, _f2, _d2) = test_ctx_with(|c| c.news_url = "http://127.0.0.1:1".into());
+        ctx2.topics.add("Rust").unwrap();
+        let text = build_briefing(&ctx2, None, Lang::Es).await;
+        assert!(text.contains("Hoy es ") && !text.contains("Noticias"), "{text}");
     }
 
     #[tokio::test]

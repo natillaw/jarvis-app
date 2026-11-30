@@ -5,6 +5,7 @@ use crate::board::{JobBoard, TaskBoard};
 use crate::config::Config;
 use crate::events::Event;
 use crate::lang::Lang;
+use crate::life::{ExpenseBoard, GoalBoard, TopicBoard};
 use crate::llm::{FallbackLlm, Gemini, LlmProvider, OpenAiCompatible};
 use crate::memory::MemoryStore;
 use crate::metrics::Metrics;
@@ -85,6 +86,9 @@ impl Runtime {
             dictation: Arc::new(DictationState::default()),
             tasks: Arc::new(TaskBoard::open(config.data_dir.join("tasks.json")).map_err(|e| e.to_string())?),
             jobs: Arc::new(JobBoard::open(config.data_dir.join("jobs.json")).map_err(|e| e.to_string())?),
+            expenses: Arc::new(ExpenseBoard::open(config.data_dir.join("expenses.json")).map_err(|e| e.to_string())?),
+            goals: Arc::new(GoalBoard::open(config.data_dir.join("goals.json")).map_err(|e| e.to_string())?),
+            topics: Arc::new(TopicBoard::open(config.data_dir.join("topics.json")).map_err(|e| e.to_string())?),
         });
         let integrations = Integrations::from_config(&config, &http).map_err(|e| e.to_string())?;
         let (registry, warnings) = skills::registry_for(&ctx, &integrations, profile, extra);
@@ -149,7 +153,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new_cloud(Config::for_tests(dir.path().to_path_buf()), vec![]).unwrap();
         let names = rt.agent.registry().names();
-        for ok in ["get_time", "timer", "weather", "briefing", "remember", "recall", "tasks", "jobs", "web_search"] {
+        for ok in ["get_time", "timer", "weather", "briefing", "remember", "recall", "tasks", "jobs", "web_search", "expenses", "goals", "news"] {
             assert!(names.contains(&ok.to_string()), "falta {ok}: {names:?}");
         }
         for pc in ["open_app", "volume", "power", "system_stats", "clipboard", "find_files", "dictation", "look_at_screen"] {

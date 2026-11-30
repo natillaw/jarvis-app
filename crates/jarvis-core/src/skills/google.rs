@@ -332,6 +332,7 @@ impl GoogleClient {
 
 /// Huecos libres de al menos `minutes` minutos dentro de la jornada `[start_h, end_h)` de cada uno de los próximos `days`
 /// días (en la zona `tz`), a partir de `now` y sin solaparse con `busy`. Los huecos empiezan en múltiplos de 15 minutos.
+#[allow(clippy::too_many_arguments)]
 pub fn free_slots<Tz: TimeZone>(
     tz: &Tz,
     busy: &[(DateTime<Utc>, DateTime<Utc>)],
