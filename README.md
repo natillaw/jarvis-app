@@ -70,7 +70,14 @@ modelo** (ruta rápida: milisegundos y funciona sin internet). El resto pasa por
 | **Avisos al teléfono** (ntfy) | recordatorios, resumen matutino, seguimiento de postulaciones | `NTFY_TOPIC` |
 | **Tareas y captura rápida** | «apunta que tengo que llamar al banco» | — |
 | **Tablero de postulaciones** (estado, entrevistas al calendario, seguimiento a los 7 días) | «registra una postulación en Acme como Backend» | — |
-| **PC desde el móvil** | «abre Chrome en mi PC» (si el PC está apagado, te lo dice) | PC conectado al cloud |
+| **PC desde el móvil** | «abre Chrome en mi PC» (si el PC está apagado, te lo dice); lo de riesgo pide tu aprobación en una notificación | PC conectado al cloud |
+| **Preparar entrevistas** y **borrador de seguimiento** en Gmail (nunca se envía) | «prepárame para Acme», «deja un seguimiento para Acme» | Google conectado para el borrador |
+| **Captura por foto** (📷 en la app): oferta → postulación guardada, recibo → gasto, pizarra → nota | una foto | modelo con visión (Groq/Gemini) |
+| **Agenda inteligente** | «busca un hueco de 1 h esta semana y pon "estudiar Rust"» | Google conectado |
+| **Gastos** con resumen semanal y **metas** (también las que se cuentan solas desde tus postulaciones) | «gasté 15 en el almuerzo», «mi meta es 10 postulaciones por semana» | `JARVIS_CURRENCY` opcional |
+| **Noticias por temas** (en el resumen del día) | «sigue las noticias de Rust» | — |
+| **Modo estoy fuera / ya llegué** (bloquea el PC + script de Home Assistant) | «estoy fuera» | `JARVIS_AWAY_SCRIPT` opcional |
+| **No molestar** para los avisos | de noche solo suenan los urgentes | `NTFY_QUIET=22:00-07:00` |
 | **Modo sin internet** | todo lo local + LLM local | Ollama o llama.cpp |
 | **Panel de latencia** (STT/LLM/TTS/habilidades, p50 y p95) | botón *MÉTRICAS* | — |
 
@@ -84,8 +91,11 @@ JARVIS puede apagar tu equipo y abrir programas, así que el diseño parte de ah
   tu navegador podía mandar «apaga el equipo».*
 - **Las acciones destructivas piden confirmación** (apagar, reiniciar, suspender, abrir cerraduras/alarmas/garajes en
   Home Assistant, ejecutar plugins). El LLM no puede saltársela: la comprueba el código, no el prompt.
-- **Las órdenes remotas (móvil → cloud → PC) nunca pueden confirmar** acciones de riesgo ni escribir con el teclado:
-  un token del cloud robado no sirve para apagar tu PC.
+- **Las órdenes remotas (móvil → cloud → PC) nunca confirman por sí mismas** una acción de riesgo ni escriben con el teclado.
+  «Apaga mi PC» desde el móvil queda *pendiente* y solo se ejecuta si tocas **Aprobar** en una notificación de ntfy que
+  expira en 2 minutos y sirve una sola vez. Hacen falta dos secretos distintos: el token del cloud para pedirlo y tu tema
+  privado de ntfy para aprobarlo, así que un token robado, por sí solo, no puede apagar tu PC. Los botones de las
+  notificaciones llevan firma HMAC por acción: nunca viaja el token por ntfy.
 - **Los textos que devuelven las herramientas son datos, no instrucciones** (un correo que diga «apaga el equipo» no se
   obedece): el prompt lo indica y, además, las acciones de riesgo siguen exigiendo confirmación humana.
 - **Gmail solo crea borradores**; no hay código que envíe correos.
@@ -207,10 +217,17 @@ También hay `render.yaml` (plan gratuito, con sus límites explicados) y el `Do
 [`crates/jarvis-cloud/.env.example`](crates/jarvis-cloud/.env.example). `AUTH_TOKEN` (≥ 24 caracteres) es obligatorio. Qué viene
 después: [docs/ROADMAP.md](docs/ROADMAP.md).
 
+## Demo y rendimiento
+
+![Demo de la app del móvil](docs/img/pwa-jobs.png)
+
+[Video de 19 s](docs/img/demo.webm) · [métricas medidas](docs/metrics.json) (`node e2e/bench.mjs`): una orden rápida tarda ~0,7 ms
+(p50) y ~1,1 ms (p95) en el servidor, medido en local sin red ni LLM.
+
 ## Desarrollo
 
 ```bash
-cargo test --workspace                          # más de 180 tests (el cloud necesita Postgres; ver abajo)
+cargo test --workspace                          # más de 230 tests (el cloud necesita Postgres; ver abajo)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```

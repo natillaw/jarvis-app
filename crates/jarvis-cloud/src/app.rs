@@ -108,7 +108,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), require_auth));
 
-    Router::new()
+    // Todo admite como mucho 256 KB de cuerpo; solo la subida de fotos tiene un límite mayor (y exige el token igual).
+    let general = Router::new()
         .route("/health", get(health))
         // El WebSocket se autentica con su primer mensaje; "/" sin upgrade devuelve información básica.
         .route("/", get(root))
@@ -117,7 +118,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(api::oauth_routes())
         .merge(api::action_routes())
         .merge(protected)
-        .layer(RequestBodyLimitLayer::new(2_300_000))
+        .layer(RequestBodyLimitLayer::new(256 * 1024));
+    let uploads =
+        api::upload_routes().layer(axum::middleware::from_fn_with_state(state.clone(), require_auth)).layer(RequestBodyLimitLayer::new(api::MAX_UPLOAD_BODY));
+
+    Router::new()
+        .merge(general)
+        .merge(uploads)
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
         .with_state(state)

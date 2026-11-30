@@ -43,7 +43,28 @@ recomendada es Fly.io (~2–4 USD/mes). Ver [DEPLOY.md](DEPLOY.md).
 | Instalador de Windows | 🟡 | Workflow `release.yml` (NSIS + MSI). **Sin ejecutar ni probar en un Windows real.** |
 | Pruebas de extremo a extremo y métricas | 🟡 | Prueba del navegador contra el binario real (`e2e/pwa.mjs`) ya en la CI. Falta publicar las métricas (latencia p50/p95) en la página. |
 
-## Más recomendaciones
+## Segunda tanda (implementada)
+
+| Idea | Estado | Cómo quedó |
+|---|---|---|
+| Preparar entrevistas | ✅ | `jobs prep`: reúne la postulación y tu memoria; el LLM redacta preguntas y puntos a destacar. |
+| Seguimiento redactado | ✅ | El aviso de 7 días deja además un **borrador** en Gmail si conoces el correo de contacto (nunca se envía). |
+| Acciones desde la notificación | ✅ | Botones Hecha / Posponer 1 h / Ya respondí con URL firmada (HMAC) por acción; el token nunca viaja por ntfy. |
+| No molestar | ✅ | `NTFY_QUIET`: lo no urgente espera y sale como un solo resumen. |
+| Captura por foto | ✅ | 📷 en la app: oferta → postulación *guardada*, recibo → gasto, pizarra → nota. El modelo solo devuelve JSON. |
+| Agenda inteligente | ✅ | `calendar free`: huecos libres en tu jornada y reservar el primero. |
+| Gastos | ✅ | Registro en centavos, resumen semanal/mensual y línea de los lunes en el resumen. |
+| Metas | ✅ | Manuales o contadas solas desde el tablero; cuentan los periodos cumplidos. |
+| Noticias por temas | ✅ | RSS de Google Noticias, en paralelo y con tope de tiempo dentro del resumen. |
+| Aprobar acciones del PC desde el móvil | ✅ | Pendiente en el PC + notificación Aprobar/Rechazar de 2 min y un solo uso. |
+| Modo «estoy fuera» | ✅ | Bloquea el PC y ejecuta un script de Home Assistant (solo `script.*`). |
+| Métricas visibles | ✅ | `e2e/bench.mjs` → `docs/metrics.json` → tabla en la página. |
+| Video de demo | ✅ | `e2e/demo.mjs` (Playwright) → `docs/img/demo.webm`. |
+| `/health` con estado real | ✅ | Postgres, copia de estado y avisos; siempre 200. |
+
+Lo que sigue **pendiente de ti** está en [PENDIENTES.md](PENDIENTES.md).
+
+## Más recomendaciones (primera tanda)
 
 1. **Probar de verdad lo que nunca se ha ejecutado**: Windows (volumen, micrófono, bandeja, atajo) y el Dockerfile. Es lo que más credibilidad da a un portafolio, y el README ya lo reconoce con honestidad.
 2. ✅ **Copias exportables**: Ajustes → «Descargar mis datos» (JSON, sin tokens).

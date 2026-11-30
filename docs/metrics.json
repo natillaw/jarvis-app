@@ -1,0 +1,48 @@
+{
+  "measured_at": "2026-11-30T16:01:46.280Z",
+  "note": "Servidor local en la misma máquina, sin LLM ni red externa: mide el coste del propio JARVIS (HTTP + ruta rápida + habilidad).",
+  "results": {
+    "GET /health": {
+      "n": 300,
+      "p50_ms": 1.06,
+      "p95_ms": 2.11,
+      "p99_ms": 3.25,
+      "max_ms": 4.71
+    },
+    "Orden rápida: «¿qué hora es?»": {
+      "n": 300,
+      "p50_ms": 0.69,
+      "p95_ms": 1.13,
+      "p99_ms": 2.77,
+      "max_ms": 4.13
+    },
+    "Orden rápida: temporizador": {
+      "n": 300,
+      "p50_ms": 1.32,
+      "p95_ms": 2.61,
+      "p99_ms": 5.1,
+      "max_ms": 5.26
+    },
+    "GET /api/tasks": {
+      "n": 300,
+      "p50_ms": 0.38,
+      "p95_ms": 0.66,
+      "p99_ms": 1.12,
+      "max_ms": 2.92
+    },
+    "GET /api/jobs": {
+      "n": 300,
+      "p50_ms": 0.33,
+      "p95_ms": 0.68,
+      "p99_ms": 2.6,
+      "max_ms": 4.97
+    },
+    "20 clientes a la vez: «¿qué hora es?»": {
+      "n": 300,
+      "p50_ms": 6.17,
+      "p95_ms": 11.79,
+      "p99_ms": 12.01,
+      "max_ms": 12.76
+    }
+  }
+}

@@ -118,6 +118,9 @@ async fn simple_commands_run_on_the_server_without_an_llm_and_survive_in_the_dat
     assert!(s.rt.ctx.config.data_dir.join("timers.json").exists(), "queda en disco (y de ahí a PostgreSQL)");
     let r = s.say("¿qué hora es?").await;
     assert!(r["text"].as_str().unwrap().starts_with("Son las "), "{r}");
+    assert_eq!(s.http.get(s.url("/api/metrics")).send().await.unwrap().status(), 401);
+    let m: Value = s.get("/api/metrics").send().await.unwrap().json().await.unwrap();
+    assert!(m["stages"]["skill"]["count"].as_u64().unwrap() >= 2 && m["stages"]["skill"]["p95_ms"].is_number(), "{m}");
     // vacío / demasiado largo
     assert_eq!(s.post("/api/command").json(&json!({"text": "  "})).send().await.unwrap().status(), 400);
     assert_eq!(s.post("/api/command").json(&json!({"text": "x".repeat(1001)})).send().await.unwrap().status(), 400);
@@ -251,6 +254,9 @@ async fn a_photo_becomes_a_saved_job_through_the_api() {
     // una imagen de ~1,9 MB en base64 cabe en el límite de la petición (pero no en el de bytes decodificados)
     let big = "A".repeat(2_000_000);
     assert_eq!(s.post("/api/capture").json(&json!({"image": big})).send().await.unwrap().status(), 400);
+    // más de ~2 MB ni siquiera se lee, y sin token nadie sube nada grande
+    assert_eq!(s.post("/api/capture").body(vec![b'x'; 3_000_000]).header("content-type", "application/json").send().await.unwrap().status(), 413);
+    assert_eq!(s.http.post(s.url("/api/capture")).body(vec![b'x'; 1_000_000]).header("content-type", "application/json").send().await.unwrap().status(), 401);
     // el límite global de cuerpo sigue protegiendo el resto
     assert_eq!(s.post("/api/command").body(vec![b'x'; 3_000_000]).header("content-type", "application/json").send().await.unwrap().status(), 413);
 }

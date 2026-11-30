@@ -22,12 +22,19 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/command", post(command))
         .route("/api/status", get(status))
         .route("/api/export", get(export))
-        .route("/api/capture", post(capture))
+        .route("/api/metrics", get(metrics))
         .route("/api/tasks", get(tasks))
         .route("/api/tasks/{id}/done", post(task_done))
         .route("/api/jobs", get(jobs))
         .route("/api/jobs/{id}/status", post(job_status))
         .route("/api/google/url", get(google_url))
+}
+
+/// Cuerpo máximo de una subida de foto (la imagen decodificada admite 1,5 MB; en base64 y JSON ocupa ~2 MB).
+pub const MAX_UPLOAD_BODY: usize = 2_300_000;
+
+pub fn upload_routes() -> Router<Arc<AppState>> {
+    Router::new().route("/api/capture", post(capture))
 }
 
 /// Botones de las notificaciones (`/a/{kind}/{id}/{exp}/{firma}`): sin Bearer, los autoriza la firma HMAC. Cada intento con
@@ -110,6 +117,12 @@ async fn command(State(s): Shared, Json(b): Json<CommandBody>) -> Response {
     };
     let r = rt.agent.process_from(text, Origin::Remote).await;
     Json(json!({"text": r.text, "language": r.language, "source": r.source, "actions": r.actions})).into_response()
+}
+
+/// Latencia por etapa (p50/p95) de lo que ha ejecutado el asistente del servidor.
+async fn metrics(State(s): Shared) -> Response {
+    let Some(rt) = &s.runtime else { return no_runtime() };
+    Json(json!({"stages": rt.metrics.snapshot()})).into_response()
 }
 
 async fn status(State(s): Shared) -> Json<Value> {

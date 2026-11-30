@@ -56,6 +56,18 @@ marcado como «perdido». Para que casi nunca duerma, usa el ping gratuito del p
    **Respaldo sin cuenta nueva:** el workflow `keepalive.yml` hace lo mismo desde GitHub. Actívalo en el repo: Settings → Secrets and variables → Actions → *Variables* → `JARVIS_URL` = tu URL de Render (solo corre desde `main`; GitHub puede retrasarlo, por eso conviene tener los dos).
 5. Un reinicio o despliegue puede ocurrir en cualquier momento: el estado se restaura desde la base (pérdida máxima: 20 s).
 
+## 3b. Variables que activan funciones
+
+| Variable | Qué activa |
+|---|---|
+| `JARVIS_PUBLIC_URL` | Los **botones** de los avisos (Hecha, Posponer, Ya respondí) y la **aprobación** de acciones del PC. Render y Fly la deducen solos (`RENDER_EXTERNAL_URL` / `FLY_APP_NAME`). |
+| `NTFY_QUIET=22:00-07:00` | **No molestar**: de noche solo suenan los recordatorios que pusiste tú (prioridad alta); el resto espera y sale como un solo resumen. |
+| `JARVIS_CURRENCY` | Símbolo para los gastos (por defecto `$`). |
+| `JARVIS_AWAY_SCRIPT` / `JARVIS_BACK_SCRIPT` | Scripts de Home Assistant para «estoy fuera» / «ya llegué» (solo en el PC; ver `.env.example`). |
+
+`/health` muestra `status: ok|degraded` con el estado de Postgres, de la copia del estado y de los avisos. Es un buen blanco para un monitor
+con palabra clave (UptimeRobot: «Keyword monitor» buscando `"status":"ok"`); sigue respondiendo 200 aunque algo falle, para no tumbar el servicio.
+
 ## 4. Avisos en el teléfono (ntfy)
 
 1. Instala la app **ntfy** (Android/iOS) y suscríbete al tema que pusiste en `NTFY_TOPIC`.
@@ -77,12 +89,13 @@ se procesa en servidores de Google**; si eso te importa, escribe. Respuestas en 
 4. Define `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` y `JARVIS_SECRET_KEY` (el servidor se niega a arrancar con Google sin esa clave).
 5. En la app: Ajustes → **Conectar Google**.
 
-Gmail sigue siendo solo lectura + **borradores**: no existe código que envíe correos, ni en el PC ni en el servidor.
+Con Google conectado también funcionan: huecos libres en la agenda, novedades de empleo en el resumen y el borrador de seguimiento. Gmail sigue siendo solo lectura + **borradores**: no existe código que envíe correos, ni en el PC ni en el servidor.
 
 ## 7. Conectar el PC
 
 En el `.env` del PC: `CLOUD_HTTP_URL=https://TU-SERVIDOR` y el mismo `AUTH_TOKEN`. Las órdenes que llegan por aquí son
-*remotas*: no pueden apagar el PC, ni confirmar acciones de riesgo, ni escribir con el teclado.
+*remotas*: nunca confirman por sí mismas una acción de riesgo ni escriben con el teclado. Si pides «apaga mi PC» desde el móvil,
+te llega una notificación con **Aprobar / Rechazar** (caduca en 2 minutos, sirve una vez); necesita `NTFY_TOPIC` y la URL pública.
 
 ## Seguridad: qué protege y qué no
 
@@ -91,5 +104,6 @@ En el `.env` del PC: `CLOUD_HTTP_URL=https://TU-SERVIDOR` y el mismo `AUTH_TOKEN
   lo que diga un correo o una web no ejecuta código (probado con un navegador real).
 - Los tokens de Google/Spotify se guardan cifrados (AES-256-GCM) en disco y en la base. **Si pierdes `JARVIS_SECRET_KEY`** hay que reconectar Google (el servidor no borra nada: se niega a abrir lo que no puede descifrar).
 - El servidor del cloud ve tus tareas, notas y correos consultados, y el proveedor de LLM ve lo que le preguntas. Es un asistente personal de **un** usuario: no lo compartas.
-- Un texto malicioso en un correo no puede mandar correos (no hay envío) ni apagar el PC (las órdenes remotas no confirman).
+- Un texto malicioso en un correo no puede mandar correos (no hay envío) ni apagar el PC: pedirlo exigiría además tu toque en una notificación firmada y de 2 minutos.
+- Las fotos se interpretan con el modelo de visión pero este solo devuelve un JSON; el código decide qué se crea (oferta, gasto o nota). El texto de la foto no pasa por el agente.
 - **Sin probar en producción:** no se ha desplegado en Fly/Render ni construido el Dockerfile en esta sesión (no había daemon de Docker); sí se ejecutó el binario real contra PostgreSQL.
