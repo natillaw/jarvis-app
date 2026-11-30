@@ -33,6 +33,10 @@ pub struct MessageRow {
 pub trait Store: Send + Sync {
     /// ¿Guarda de verdad? (Con `NullStore` la memoria cloud queda deshabilitada.)
     fn enabled(&self) -> bool;
+    /// ¿Responde el almacén ahora mismo? (para `/health`)
+    async fn ping(&self) -> bool {
+        true
+    }
     async fn upsert_memory(&self, user: &str, key: &str, value: &str) -> Result<(), StoreError>;
     async fn list_memories(&self, user: &str, limit: i64) -> Result<Vec<MemoryRow>, StoreError>;
     async fn save_message(&self, user: &str, role: &str, content: &str) -> Result<(), StoreError>;
@@ -181,6 +185,10 @@ impl PgStore {
 impl Store for PgStore {
     fn enabled(&self) -> bool {
         true
+    }
+
+    async fn ping(&self) -> bool {
+        matches!(tokio::time::timeout(std::time::Duration::from_secs(3), sqlx::query("SELECT 1").execute(&self.pool)).await, Ok(Ok(_)))
     }
 
     async fn upsert_memory(&self, user: &str, key: &str, value: &str) -> Result<(), StoreError> {

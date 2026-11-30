@@ -16,7 +16,7 @@ use jarvis_core::runtime::Runtime;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::sync::mpsc;
@@ -24,6 +24,14 @@ use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 pub const MAX_MESSAGE_CHARS: usize = 4000;
+
+/// Lo que `/health` informa además de «estoy vivo»: nada secreto, solo estados y edades.
+#[derive(Default)]
+pub struct Health {
+    pub ntfy: Mutex<Option<Arc<jarvis_core::notify::Ntfy>>>,
+    pub last_sync: crate::persist::SyncMark,
+    pub started: Mutex<Option<std::time::Instant>>,
+}
 
 pub struct AppState {
     pub chat: Chat,
@@ -34,6 +42,7 @@ pub struct AppState {
     pub relay: Relay,
     /// El asistente completo que corre en el servidor (habilidades sin PC). Sin él solo hay chat y relé.
     pub runtime: Option<Arc<Runtime>>,
+    pub health: Arc<Health>,
 }
 
 impl AppState {
@@ -42,7 +51,13 @@ impl AppState {
     }
 
     pub fn with_runtime(chat: Chat, auth_token: String, user_id: String, relay: Relay, runtime: Option<Arc<Runtime>>) -> Arc<Self> {
-        Arc::new(Self { chat, auth_token, user_id, limiter: FailureLimiter::new(10, Duration::from_secs(60)), relay, runtime })
+        Self::with_parts(chat, auth_token, user_id, relay, runtime, Arc::new(Health::default()))
+    }
+
+    /// Como `with_runtime`, con el estado de salud creado antes (para que las tareas de fondo lo alimenten).
+    pub fn with_parts(chat: Chat, auth_token: String, user_id: String, relay: Relay, runtime: Option<Arc<Runtime>>, health: Arc<Health>) -> Arc<Self> {
+        health.started.lock().unwrap().get_or_insert_with(std::time::Instant::now);
+        Arc::new(Self { chat, auth_token, user_id, limiter: FailureLimiter::new(10, Duration::from_secs(60)), relay, runtime, health })
     }
 
     pub fn token_ok(&self, candidate: &str) -> bool {
@@ -108,8 +123,45 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+/// Siempre 200 (un monitor que mantiene despierto el servidor no debe «matarlo» por un fallo parcial); el campo
+/// `status` dice `ok` o `degraded` y qué falla, para que un monitor con palabra clave pueda avisarte.
 async fn health(State(s): State<Arc<AppState>>) -> Json<Value> {
-    Json(json!({"status": "ok", "time": chrono::Utc::now().to_rfc3339(), "memory": s.chat.store_enabled()}))
+    let now = chrono::Utc::now();
+    let age = |t: Option<chrono::DateTime<chrono::Utc>>| t.map(|t| (now - t).num_seconds());
+    let mut problems: Vec<&str> = vec![];
+
+    let db = if s.chat.store_enabled() {
+        let ok = s.chat.store_ping().await;
+        if !ok {
+            problems.push("postgres");
+        }
+        json!({"configured": true, "ok": ok, "last_state_sync_secs_ago": age(*s.health.last_sync.lock().unwrap())})
+    } else {
+        json!({"configured": false})
+    };
+    let ntfy = match s.health.ntfy.lock().unwrap().as_ref() {
+        Some(n) => {
+            let st = n.status();
+            // Un error más reciente que el último éxito = los avisos no están llegando.
+            if st.last_error.as_ref().is_some_and(|(t, _)| st.last_ok.is_none_or(|ok| *t > ok)) {
+                problems.push("ntfy");
+            }
+            json!({"configured": true, "last_ok_secs_ago": age(st.last_ok), "last_error": st.last_error.map(|(t, e)| json!({"secs_ago": (now - t).num_seconds(), "message": e}))})
+        }
+        None => json!({"configured": false}),
+    };
+    Json(json!({
+        "status": if problems.is_empty() { "ok" } else { "degraded" },
+        "problems": problems,
+        "time": now.to_rfc3339(),
+        "memory": s.chat.store_enabled(),
+        "uptime_secs": s.health.started.lock().unwrap().map(|t| t.elapsed().as_secs()),
+        "version": env!("CARGO_PKG_VERSION"),
+        "database": db,
+        "ntfy": ntfy,
+        "assistant": s.runtime.is_some(),
+        "pc_online": s.agent_online(),
+    }))
 }
 
 async fn root(

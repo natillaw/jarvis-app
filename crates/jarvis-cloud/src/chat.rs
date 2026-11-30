@@ -49,6 +49,10 @@ impl Chat {
         self.store.enabled()
     }
 
+    pub async fn store_ping(&self) -> bool {
+        self.store.ping().await
+    }
+
     async fn remember(&self, user: &str, text: &str) -> bool {
         let Some((key, value)) = extract_fact(text) else { return false };
         match self.store.upsert_memory(user, &key, &value).await {

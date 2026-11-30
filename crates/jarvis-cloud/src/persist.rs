@@ -79,14 +79,20 @@ pub async fn sync_once(store: &dyn Store, dir: &Path, key: Option<&SecretKey>, s
     uploaded
 }
 
+/// Momento de la última pasada de copia que terminó sin error (lo muestra `/health`).
+pub type SyncMark = Arc<std::sync::Mutex<Option<chrono::DateTime<chrono::Utc>>>>;
+
 /// Copia periódica en segundo plano. La primera pasada también registra lo ya restaurado (sin resubirlo si no cambió).
-pub fn spawn(store: Arc<dyn Store>, dir: std::path::PathBuf, key: Option<SecretKey>, every: Duration) -> tokio::task::JoinHandle<()> {
+pub fn spawn(store: Arc<dyn Store>, dir: std::path::PathBuf, key: Option<SecretKey>, every: Duration, mark: SyncMark) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut seen = HashMap::new();
         let mut tick = tokio::time::interval(every);
         loop {
             tick.tick().await;
             sync_once(store.as_ref(), &dir, key.as_ref(), &mut seen).await;
+            if store.ping().await {
+                *mark.lock().unwrap() = Some(chrono::Utc::now());
+            }
         }
     })
 }

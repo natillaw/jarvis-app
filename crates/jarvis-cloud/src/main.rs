@@ -66,10 +66,13 @@ async fn main() {
         }
     };
     let mut background = vec![];
+    let health_ntfy: Option<Arc<Ntfy>> = cfg.core.ntfy.as_ref().map(|n| Arc::new(Ntfy::new(n.clone(), reqwest::Client::new())));
+    let health = Arc::new(jarvis_cloud::app::Health::default());
+    *health.ntfy.lock().unwrap() = health_ntfy.clone();
     if let Some(rt) = &runtime {
         background.extend(rt.start_background());
-        if let Some(n) = &cfg.core.ntfy {
-            let ntfy = Arc::new(Ntfy::new(n.clone(), reqwest::Client::new()));
+        if cfg.core.ntfy.is_some() {
+            let ntfy = health_ntfy.clone().expect("ntfy configurado");
             let actions = jarvis_cloud::actions::builder(cfg.public_url.clone(), cfg.auth_token.clone());
             if actions.is_none() {
                 tracing::warn!("sin URL pública (JARVIS_PUBLIC_URL) los avisos no llevarán botones");
@@ -94,10 +97,10 @@ async fn main() {
             tracing::warn!("NTFY_TOPIC no configurado: los recordatorios no llegarán al teléfono");
         }
         if store.enabled() {
-            background.push(persist::spawn(store.clone(), data_dir.clone(), cfg.core.secret_key.clone(), Duration::from_secs(20)));
+            background.push(persist::spawn(store.clone(), data_dir.clone(), cfg.core.secret_key.clone(), Duration::from_secs(20), health.last_sync.clone()));
         }
     }
-    let state = AppState::with_runtime(Chat::new(llm, store.clone()), cfg.auth_token.clone(), cfg.user_id.clone(), relay, runtime);
+    let state = AppState::with_parts(Chat::new(llm, store.clone()), cfg.auth_token.clone(), cfg.user_id.clone(), relay, runtime, health);
     let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,

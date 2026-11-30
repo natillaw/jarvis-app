@@ -93,6 +93,13 @@ async fn health_is_public_and_the_rest_needs_the_bearer_token() {
     let c = start_with(Arc::new(MemStore::default()), vec![p]).await;
     let h: Value = c.http.get(c.url("/health")).send().await.unwrap().json().await.unwrap();
     assert_eq!((h["status"].as_str(), h["memory"].as_bool()), (Some("ok"), Some(true)));
+    assert_eq!(
+        (h["database"]["ok"].as_bool(), h["ntfy"]["configured"].as_bool(), h["assistant"].as_bool(), h["pc_online"].as_bool()),
+        (Some(true), Some(false), Some(false), Some(false))
+    );
+    assert!(h["uptime_secs"].is_u64() && h["version"].is_string());
+    let text = h.to_string();
+    assert!(!text.contains(TOKEN) && !text.contains("postgres://"), "/health no filtra secretos");
     for (m, p) in [("GET", "/memory"), ("GET", "/agent-status"), ("POST", "/chat"), ("POST", "/chat/stream"), ("POST", "/agent-command")] {
         let r = c.http.request(m.parse().unwrap(), c.url(p)).json(&json!({"message": "x"})).send().await.unwrap();
         assert_eq!(r.status(), 401, "{m} {p}");

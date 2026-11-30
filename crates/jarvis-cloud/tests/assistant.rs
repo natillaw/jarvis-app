@@ -293,6 +293,36 @@ async fn notification_buttons_act_only_with_a_valid_signature_and_never_need_the
 }
 
 #[tokio::test]
+async fn health_reports_a_failing_push_service_without_leaking_the_topic() {
+    use jarvis_core::config::NtfyConfig;
+    use jarvis_core::notify::{Ntfy, Push};
+    let s = start(None).await;
+    let dead = Arc::new(Ntfy::new(
+        NtfyConfig { url: "http://127.0.0.1:1".into(), topic: "jarvis-tema-secreto-1".into(), token: None, quiet: None },
+        reqwest::Client::new(),
+    ));
+    // reconstruye el servidor con ese Ntfy en el estado de salud
+    let health = Arc::new(jarvis_cloud::app::Health::default());
+    *health.ntfy.lock().unwrap() = Some(dead.clone());
+    let relay = Relay::default();
+    let chat = Chat::new(Arc::new(FallbackLlm::new(vec![])), Arc::new(MemStore::default()));
+    let state = AppState::with_parts(chat, TOKEN.into(), "default".into(), relay, Some(s.rt.clone()), health);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let h: Value = s.http.get(format!("http://{addr}/health")).send().await.unwrap().json().await.unwrap();
+    assert_eq!((h["status"].as_str(), h["ntfy"]["configured"].as_bool()), (Some("ok"), Some(true)), "aún no se intentó enviar nada: {h}");
+    assert!(dead.send(&Push::new("t", "m", 3)).await.is_err());
+    let r = s.http.get(format!("http://{addr}/health")).send().await.unwrap();
+    assert_eq!(r.status(), 200, "sigue siendo 200: un monitor no debe tumbar el servidor");
+    let h: Value = r.json().await.unwrap();
+    assert_eq!((h["status"].as_str(), h["problems"][0].as_str()), (Some("degraded"), Some("ntfy")));
+    assert!(h["ntfy"]["last_error"]["secs_ago"].is_i64() && !h.to_string().contains("tema-secreto"), "{h}");
+}
+
+#[tokio::test]
 async fn forged_buttons_get_the_ip_blocked_like_a_token_guess() {
     let s = start(None).await;
     for i in 0..10 {
